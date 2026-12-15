@@ -1,0 +1,56 @@
+{
+  "name": "@t3-learnharness/core",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    },
+    "./schemas": {
+      "types": "./dist/schemas.d.ts",
+      "import": "./dist/schemas.js"
+    },
+    "./fs-utils": {
+      "types": "./dist/fs-utils.d.ts",
+      "import": "./dist/fs-utils.js"
+    },
+    "./bridge-store": {
+      "types": "./dist/bridge-store.d.ts",
+      "import": "./dist/bridge-store.js"
+    },
+    "./vault-store": {
+      "types": "./dist/vault-store.d.ts",
+      "import": "./dist/vault-store.js"
+    },
+    "./material-indexer": {
+      "types": "./dist/material-indexer.d.ts",
+      "import": "./dist/material-indexer.js"
+    },
+    "./learnharness-reader": {
+      "types": "./dist/learnharness-reader.d.ts",
+      "import": "./dist/learnharness-reader.js"
+    },
+    "./prompt-builder": {
+      "types": "./dist/prompt-builder.d.ts",
+      "import": "./dist/prompt-builder.js"
+    }
+  },
+  "scripts": {
+    "prebuild": "node scripts/clean-dist.mjs",
+    "build": "tsc -p tsconfig.json",
+    "postbuild": "node scripts/emit-root-entries.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "zod": "^3.24.2",
+    "yaml": "^2.7.0",
+    "pdfjs-dist": "^6.2.108"
+  }
+}

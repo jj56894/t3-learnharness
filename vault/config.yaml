@@ -1,0 +1,7 @@
+version: 1
+name: T3 LearnHarness Vault
+language:
+  explanationLanguage: auto
+  terminologyLanguage: en
+  notes: Mixed explanation languages allowed; keep all CS and technical terminology in English.
+notes: Customize vault path via T3_LH_VAULT_DIR or your user config file (t3-learnharness/config.json).

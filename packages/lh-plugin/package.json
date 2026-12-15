@@ -1,0 +1,22 @@
+{
+  "name": "@t3-learnharness/lh-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-isolation=none .test-dist/tests/*.test.js",
+    "package:zip": "npm run build && node scripts/package-zip.mjs",
+    "install:plugin": "node scripts/install-plugin.mjs",
+    "install:local": "npm run build && node scripts/install-plugin.mjs"
+  },
+  "dependencies": {
+    "@t3-learnharness/core": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}

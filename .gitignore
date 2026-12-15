@@ -1,0 +1,12 @@
+node_modules/
+**/dist/
+**/dist-test/
+**/.test-dist/
+*.tsbuildinfo
+.env
+bridge-test-*
+.DS_Store
+release/
+*.zip
+vault/courses/*
+!vault/courses/.gitkeep

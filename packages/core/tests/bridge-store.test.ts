@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import test from "node:test";
+import {
+  BridgeStore,
+  type CreateRequestInput,
+} from "../src/bridge-store.js";
+import type { SessionLink } from "../src/schemas.js";
+import { createTempDir, writeFile } from "./test-helpers.js";
+
+test("BridgeStore creates, reads, lists, starts, and updates requests", (t) => {
+  const bridgeDir = createTempDir(t, "t3lh-bridge-requests");
+  let currentTime = new Date("2025-01-01T10:00:00.000Z");
+  const advance = (ms = 1000): void => {
+    currentTime = new Date(currentTime.getTime() + ms);
+  };
+  const store = new BridgeStore(bridgeDir, { now: () => currentTime });
+
+  const first = store.createRequest({
+    sourceType: "curriculum",
+    mode: "teach",
+    title: "Recursion basics",
+    goal: "Understand recursion",
+    openingPrompt: "Let's study recursion",
+    courseId: "cs101",
+    topicId: "recursion",
+    priority: "high",
+    language: { explanationLanguage: "bs" },
+  });
+  assert.match(first.id, /^req_/);
+  assert.equal(first.status, "pending");
+  assert.equal(first.createdAt, "2025-01-01T10:00:00.000Z");
+  assert.equal(first.updatedAt, "2025-01-01T10:00:00.000Z");
+  assert.deepEqual(first.language, {
+    explanationLanguage: "bs",
+    terminologyLanguage: "en",
+  });
+  const firstFile = path.join(bridgeDir, "requests", `${first.id}.json`);
+  assert.equal(fs.existsSync(firstFile), true);
+
+  advance();
+  const secondInput: CreateRequestInput = {
+    id: "req-b",
+    status: "started",
+    sourceType: "codebase",
+    mode: "practice",
+    title: "Bridge store",
+    goal: "Trace request persistence",
+    openingPrompt: "Practice with the bridge store",
+    projectContext: {
+      projectName: "T3 LearnHarness",
+      projectRoot: "/workspace/repo",
+      repoSummary: "Workspace",
+      focusQuestion: "How are requests stored?",
+      keyFiles: [{ path: "packages/core/src/bridge-store.ts", role: "store" }],
+    },
+    priority: "low",
+  };
+  const second = store.createRequest(secondInput);
+  assert.equal(second.id, "req-b");
+  assert.equal(second.createdAt, "2025-01-01T10:00:01.000Z");
+
+  assert.deepEqual(store.getRequest(first.id), first);
+  assert.equal(store.getRequest("does-not-exist"), null);
+  assert.throws(() => store.getRequest("../escape"), /Invalid session request id/);
+
+  assert.deepEqual(
+    store.listRequests().map((request) => request.id),
+    ["req-b", first.id],
+  );
+  assert.deepEqual(
+    store.listRequests({ status: "pending" }).map((request) => request.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    store.listRequests({ mode: "practice" }).map((request) => request.id),
+    ["req-b"],
+  );
+  assert.deepEqual(
+    store.listRequests({ courseId: "cs101" }).map((request) => request.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    store.listRequests({ topicId: "recursion" }).map((request) => request.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    store.listRequests({ priority: "low" }).map((request) => request.id),
+    ["req-b"],
+  );
+  assert.deepEqual(
+    store
+      .listRequests({ sourceType: "curriculum", mode: "teach" })
+      .map((request) => request.id),
+    [first.id],
+  );
+  assert.deepEqual(store.listRequests({ courseId: "missing" }), []);
+
+  // Corrupt and unrelated files in requests/ are ignored.
+  writeFile(path.join(bridgeDir, "requests", "broken.json"), "{ nope");
+  writeFile(path.join(bridgeDir, "requests", "notes.txt"), "ignore me");
+  assert.equal(store.listRequests().length, 2);
+
+  advance();
+  const started = store.markStarted("req-b", "chat-2");
+  assert.equal(started.status, "started");
+  assert.equal(started.chatId, "chat-2");
+  assert.equal(started.startedAt, "2025-01-01T10:00:02.000Z");
+  assert.equal(started.updatedAt, "2025-01-01T10:00:02.000Z");
+
+  advance();
+  const startedAgain = store.markStarted("req-b", "chat-2");
+  assert.equal(startedAgain.startedAt, "2025-01-01T10:00:02.000Z");
+  assert.equal(startedAgain.updatedAt, "2025-01-01T10:00:03.000Z");
+  assert.throws(() => store.markStarted("missing-request", "chat-x"));
+  assert.throws(() => store.markStarted("req-b", "   "));
+
+  advance();
+  const dismissed = store.updateRequestStatus(first.id, "dismissed");
+  assert.equal(dismissed.status, "dismissed");
+  assert.equal(dismissed.updatedAt, "2025-01-01T10:00:04.000Z");
+  assert.throws(() => store.updateRequestStatus(first.id, "bogus" as never));
+  assert.throws(() => store.updateRequestStatus("missing-request", "started"));
+
+  const reloaded = new BridgeStore(bridgeDir).getRequest(first.id);
+  assert.equal(reloaded?.status, "dismissed");
+});
+
+test("BridgeStore manages session links, outcomes, and persistence", (t) => {
+  const bridgeDir = createTempDir(t, "t3lh-bridge-sessions");
+  let currentTime = new Date("2025-02-01T08:00:00.000Z");
+  const advance = (ms = 1000): void => {
+    currentTime = new Date(currentTime.getTime() + ms);
+  };
+  const store = new BridgeStore(bridgeDir, { now: () => currentTime });
+
+  assert.deepEqual(store.readSessionsMap(), { version: 1, links: {} });
+  assert.equal(store.getSessionByChatId("chat-1"), null);
+  assert.deepEqual(store.getSessionsForCourse("cs101"), []);
+  assert.throws(() =>
+    store.recordOutcome("chat-1", { summary: "no link yet" }),
+  );
+
+  advance();
+  const chatOne = store.upsertSessionLink({
+    chatId: "chat-1",
+    requestId: "req-1",
+    sourceType: "curriculum",
+    mode: "teach",
+    title: "Recursion",
+    courseId: "cs101",
+    topicId: "recursion",
+    linkedAt: "2025-02-01T08:00:05.000Z",
+    projectName: "T3 LearnHarness",
+  });
+  assert.equal(chatOne.linkedAt, "2025-02-01T08:00:05.000Z");
+  assert.deepEqual(chatOne.outcomes, []);
+  assert.equal(chatOne.lastSyncedAt, undefined);
+
+  advance();
+  const withOutcome = store.recordOutcome("chat-1", {
+    summary: "Covered base cases",
+    coveredObjectives: ["Explain base cases"],
+    misconceptions: ["Confused base and recursive case"],
+    confidence: "medium",
+    recommendedNext: "Practice trace exercises",
+  });
+  assert.equal(withOutcome.outcomes.length, 1);
+  assert.equal(withOutcome.outcomes[0].recordedAt, "2025-02-01T08:00:02.000Z");
+  assert.equal(withOutcome.outcomes[0].confidence, "medium");
+  assert.equal(withOutcome.lastSyncedAt, "2025-02-01T08:00:02.000Z");
+
+  advance();
+  const merged = store.upsertSessionLink({
+    chatId: "chat-1",
+    requestId: "req-1",
+    sourceType: "curriculum",
+    mode: "teach",
+    title: "Recursion renamed",
+    courseId: "cs101",
+    topicId: "recursion",
+    linkedAt: "2099-01-01T00:00:00.000Z",
+  });
+  assert.equal(merged.title, "Recursion renamed");
+  assert.equal(merged.linkedAt, "2025-02-01T08:00:05.000Z");
+  assert.equal(merged.lastSyncedAt, "2025-02-01T08:00:02.000Z");
+  assert.equal(merged.outcomes.length, 1);
+
+  advance();
+  store.upsertSessionLink({
+    chatId: "chat-2",
+    sourceType: "curriculum",
+    mode: "practice",
+    title: "Graphs",
+    courseId: "cs101",
+    topicId: "graphs",
+    linkedAt: "2025-02-01T09:00:00.000Z",
+  });
+  advance();
+  store.upsertSessionLink({
+    chatId: "chat-3",
+    sourceType: "codebase",
+    mode: "teach",
+    title: "Embeddings",
+    courseId: "cs202",
+    linkedAt: "2025-02-01T10:00:00.000Z",
+  });
+
+  assert.equal(store.getSessionByChatId("chat-1")?.title, "Recursion renamed");
+  assert.deepEqual(
+    store.getSessionsForCourse("cs101").map((link) => link.chatId),
+    ["chat-2", "chat-1"],
+  );
+  assert.deepEqual(
+    store
+      .getSessionsForCourse("cs101", "recursion")
+      .map((link) => link.chatId),
+    ["chat-1"],
+  );
+  assert.deepEqual(
+    store.getSessionsForCourse("cs202").map((link) => link.chatId),
+    ["chat-3"],
+  );
+
+  assert.throws(() => store.recordOutcome("chat-missing", { summary: "x" }));
+
+  const persisted = new BridgeStore(bridgeDir);
+  const map = persisted.readSessionsMap();
+  assert.equal(map.version, 1);
+  assert.equal(Object.keys(map.links).length, 3);
+  assert.equal(map.links["chat-1"].outcomes.length, 1);
+
+  writeFile(path.join(bridgeDir, "sessions-map.json"), "{ broken json");
+  assert.deepEqual(store.readSessionsMap(), { version: 1, links: {} });
+});
+
+test("BridgeStore reads and writes the LH snapshot", (t) => {
+  const bridgeDir = createTempDir(t, "t3lh-bridge-snapshot");
+  const store = new BridgeStore(bridgeDir);
+
+  assert.equal(store.readSnapshot(), null);
+  const snapshot = {
+    generatedAt: "2025-01-01T00:00:00.000Z",
+    chats: [{ id: "c1" }],
+    nested: { ok: true, count: 2 },
+  };
+  store.writeSnapshot(snapshot);
+  assert.deepEqual(store.readSnapshot(), snapshot);
+
+  const updated = { generatedAt: "2025-01-02T00:00:00.000Z", chats: [] };
+  store.writeSnapshot(updated);
+  assert.deepEqual(new BridgeStore(bridgeDir).readSnapshot(), updated);
+  assert.throws(() => store.writeSnapshot([] as unknown as Record<string, unknown>));
+
+  writeFile(path.join(bridgeDir, "lh-snapshot.json"), "null");
+  assert.equal(store.readSnapshot(), null);
+});
+
+test("BridgeStore link inputs are validated", (t) => {
+  const bridgeDir = createTempDir(t, "t3lh-bridge-validate");
+  const store = new BridgeStore(bridgeDir);
+  assert.throws(() =>
+    store.upsertSessionLink({
+      chatId: "",
+      sourceType: "curriculum",
+      mode: "teach",
+      title: "Invalid",
+      linkedAt: "2025-01-01T00:00:00.000Z",
+    }),
+  );
+  const valid = store.upsertSessionLink({
+    chatId: "chat-valid",
+    sourceType: "adhoc",
+    mode: "teach",
+    title: "Valid",
+    linkedAt: "2025-01-01T00:00:00.000Z",
+  });
+  assert.equal(valid.chatId, "chat-valid");
+  assert.ok(valid satisfies SessionLink);
+
+  assert.equal(store.getSessionByChatId("toString"), null);
+  assert.equal(store.getSessionByChatId("constructor"), null);
+  assert.equal(store.getSessionByChatId("__proto__"), null);
+  assert.throws(() =>
+    store.upsertSessionLink({
+      chatId: "__proto__",
+      sourceType: "adhoc",
+      mode: "teach",
+      title: "Bad",
+      linkedAt: "2025-01-01T00:00:00.000Z",
+    }),
+  );
+  assert.throws(() => store.recordOutcome("constructor", { summary: "bad" }));
+});

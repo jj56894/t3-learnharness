@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "t3-curriculum-bridge",
+  "name": "T3 Curriculum Bridge",
+  "version": "0.1.0",
+  "minAppVersion": "0.8.0",
+  "description": "Connects T3 Code curriculum planning and codebase briefs to LearnHarness teaching and practice sessions.",
+  "author": "t3-learnharness",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}
