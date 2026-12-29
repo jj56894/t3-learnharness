@@ -11,38 +11,19 @@ import {
   type UserConfigFile,
 } from "@t3-learnharness/core/config";
 import {
-  DeadlineSchema,
   KeyFileSchema,
-  MaterialKindSchema,
   MaterialRefSchema,
   SessionModeSchema,
   SessionSourceTypeSchema,
   SessionStatusSchema,
-  SyllabusUnitSchema,
-  TargetDepthSchema,
-  TopicStatusSchema,
   normalizeLanguagePolicy,
-  type CourseConfig,
   type GraphPropositionRef,
-  type MaterialRef,
   type SessionMode,
-  type SyllabusInput,
-  type Topic,
 } from "@t3-learnharness/core/schemas";
 import {
   BridgeStore,
   type CreateRequestInput,
 } from "@t3-learnharness/core/bridge-store";
-import {
-  VaultStore,
-  assertValidCourseSlug,
-  type TopicPatch,
-} from "@t3-learnharness/core/vault-store";
-import {
-  indexCourseMaterials,
-  searchMaterialsIndex,
-  type MaterialSearchResult,
-} from "@t3-learnharness/core/material-indexer";
 import { isFilesystemRoot } from "@t3-learnharness/core/fs-utils";
 import {
   getSessionDigest,
@@ -63,10 +44,6 @@ import { focusOrLaunchLearnHarness, type LaunchResult } from "./launcher.js";
 
 const PREVIEW_MAX_CHARS = 500;
 const DEFAULT_DIGEST_MAX_CHARS = 6000;
-const MAX_RECOMMENDATIONS_PER_COURSE = 3;
-const DEFAULT_RECOMMENDED_MINUTES = 30;
-const MIN_RECOMMENDED_MINUTES = 10;
-const MAX_RECOMMENDED_MINUTES = 90;
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -118,8 +95,6 @@ function toErrorResult(error: unknown): CallToolResult {
 export interface ToolOptions {
   /** Environment used to resolve configuration (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
-  /** Working directory hint for config resolution. */
-  cwd?: string;
   /** Explicit config file path (takes precedence over `T3_LH_CONFIG`). */
   configFilePath?: string;
   /** Clock override for deterministic tests. */
@@ -133,7 +108,6 @@ interface ToolContext {
   readonly overrides: ConfigOverrides;
   readonly now: () => Date;
   resolveConfig(): LearnHarnessConfig;
-  vault(config: LearnHarnessConfig): VaultStore;
   bridge(config: LearnHarnessConfig): BridgeStore;
   configFilePath(): string;
   launch(exePath: string): LaunchResult;
@@ -153,12 +127,8 @@ function createToolContext(
     resolveConfig() {
       return resolveConfig(overrides, {
         env,
-        cwd: options.cwd,
         configFilePath: options.configFilePath,
       });
-    },
-    vault(config) {
-      return new VaultStore(config.vaultDir, { now });
     },
     bridge(config) {
       return new BridgeStore(config.bridgeDir, { now });
@@ -206,17 +176,9 @@ const projectContextInputSchema = z
   })
   .strict();
 
-const syllabusInputSchema = z
-  .object({
-    version: z.literal(1).optional(),
-    updatedAt: z.string().optional(),
-    units: z.array(SyllabusUnitSchema).optional(),
-  })
-  .strict();
-
 const openSessionShape = {
-  sourceType: SessionSourceTypeSchema.describe(
-    "Origin of the session: curriculum, codebase, or adhoc.",
+  sourceType: SessionSourceTypeSchema.optional().describe(
+    "Origin of the session: codebase or adhoc (defaults to codebase when projectContext is provided, otherwise adhoc).",
   ),
   mode: SessionModeSchema.optional().describe(
     "Session mode: teach or practice (defaults to teach).",
@@ -232,14 +194,6 @@ const openSessionShape = {
     .describe(
       "Optional explicit opening prompt; overrides the generated session brief.",
     ),
-  courseId: z.string().min(1).optional().describe("Vault course slug."),
-  topicId: z
-    .string()
-    .min(1)
-    .optional()
-    .describe("Syllabus topic id inside the course."),
-  syllabusObjectives: z.array(z.string()).optional(),
-  examConstraints: z.string().optional(),
   materialRefs: z.array(MaterialRefSchema).optional(),
   projectContext: projectContextInputSchema.optional(),
   graphNodeIds: z
@@ -258,7 +212,7 @@ const openSessionShape = {
 
 const queueListShape = {
   status: SessionStatusSchema.optional(),
-  courseId: z.string().min(1).optional(),
+  projectName: z.string().min(1).optional(),
   sourceType: SessionSourceTypeSchema.optional(),
   mode: SessionModeSchema.optional(),
 } satisfies z.ZodRawShape;
@@ -268,7 +222,7 @@ const queueCancelShape = {
 } satisfies z.ZodRawShape;
 
 const listSessionsShape = {
-  courseId: z.string().min(1).optional(),
+  projectName: z.string().min(1).optional(),
   compactionRiskOnly: z.boolean().optional(),
   limit: z.number().int().positive().optional(),
 } satisfies z.ZodRawShape;
@@ -280,74 +234,12 @@ const getSessionDigestShape = {
 
 const queryGraphShape = {
   query: z.string().optional(),
-  courseId: z.string().min(1).optional(),
-  topicId: z.string().min(1).optional(),
+  projectName: z.string().min(1).optional(),
   chatId: z.string().min(1).optional(),
   limit: z.number().int().min(0).max(200).optional(),
 } satisfies z.ZodRawShape;
 
-const curriculumOverviewShape = {
-  withinDays: z
-    .number()
-    .int()
-    .min(0)
-    .optional()
-    .describe("Only include deadlines within this many days (default: all)."),
-} satisfies z.ZodRawShape;
-
-const getCourseShape = {
-  courseId: z.string().min(1),
-} satisfies z.ZodRawShape;
-
-const upsertCourseShape = {
-  courseId: z.string().min(1).optional(),
-  id: z.string().min(1).optional().describe("Alias for courseId."),
-  code: z.string().optional(),
-  title: z.string().optional(),
-  term: z.string().optional(),
-  language: languagePolicyInputSchema.optional(),
-  examStyle: z.string().optional(),
-  materialRoots: z.array(z.string()).optional(),
-  deadlines: z.array(DeadlineSchema).optional(),
-  notes: z.string().optional(),
-  syllabus: syllabusInputSchema.optional(),
-} satisfies z.ZodRawShape;
-
-const updateTopicShape = {
-  courseId: z.string().min(1),
-  topicId: z.string().min(1),
-  status: TopicStatusSchema.optional(),
-  notes: z.string().optional(),
-  objectives: z.array(z.string()).optional(),
-  materialRefs: z.array(MaterialRefSchema).optional(),
-  targetDepth: TargetDepthSchema.optional(),
-  examWeight: z.number().optional(),
-  estimatedMinutes: z.number().int().positive().optional(),
-  linkedChatIds: z.array(z.string()).optional(),
-} satisfies z.ZodRawShape;
-
-const indexMaterialsShape = {
-  courseId: z.string().min(1),
-  roots: z
-    .array(z.string().min(1))
-    .optional()
-    .describe("Optional roots override; defaults to course.materialRoots."),
-  maxFiles: z.number().int().positive().optional(),
-  maxDepth: z.number().int().min(0).optional(),
-  maxPdfPages: z.number().int().positive().optional(),
-} satisfies z.ZodRawShape;
-
-const searchMaterialsShape = {
-  query: z.string().min(1),
-  courseId: z.string().min(1).optional(),
-  limit: z.number().int().positive().max(100).optional(),
-  kind: z
-    .union([MaterialKindSchema, z.array(MaterialKindSchema)])
-    .optional(),
-} satisfies z.ZodRawShape;
-
 const configShape = {
-  vaultDir: z.string().min(1).optional(),
   bridgeDir: z.string().min(1).optional(),
   learnHarnessDataDir: z.string().min(1).optional(),
   learnHarnessExePath: z.string().min(1).optional(),
@@ -405,17 +297,6 @@ function resolveGraphPropositions(
   return propositions;
 }
 
-function findTopicInSyllabus(
-  syllabus: NonNullable<ReturnType<VaultStore["getSyllabus"]>>,
-  topicId: string,
-): { topic: Topic; unit: NonNullable<typeof syllabus.units>[number] } | null {
-  for (const unit of syllabus.units) {
-    const topic = unit.topics.find((item) => item.id === topicId);
-    if (topic) return { topic, unit };
-  }
-  return null;
-}
-
 /* -------------------------------------------------------------------------- */
 /* Tool handlers                                                              */
 /* -------------------------------------------------------------------------- */
@@ -425,18 +306,13 @@ async function handleOpenSession(
   ctx: ToolContext,
 ): Promise<unknown> {
   const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
   const bridge = ctx.bridge(config);
 
-  const sourceType = input.sourceType;
+  const sourceType =
+    input.sourceType ?? (input.projectContext !== undefined ? "codebase" : "adhoc");
   const mode: SessionMode = input.mode ?? "teach";
   const goal = requireNonEmpty(input.goal, "goal");
-  const courseIdInput = trimToUndefined(input.courseId);
-  const topicIdInput = trimToUndefined(input.topicId);
 
-  if (topicIdInput !== undefined && courseIdInput === undefined) {
-    throw new Error("topicId requires courseId.");
-  }
   if (input.projectContext !== undefined) {
     const trimmedRoot = input.projectContext.projectRoot.trim();
     if (!path.isAbsolute(trimmedRoot)) {
@@ -447,71 +323,16 @@ async function handleOpenSession(
     }
   }
 
-  let course: CourseConfig | undefined;
-  let topic: Topic | undefined;
-  let unit: NonNullable<ReturnType<VaultStore["getSyllabus"]>>["units"][number] | undefined;
-
-  if (courseIdInput !== undefined) {
-    const foundCourse = vault.getCourse(courseIdInput);
-    if (!foundCourse) {
-      throw new Error(`Course not found: ${courseIdInput}`);
-    }
-    course = foundCourse;
-    if (topicIdInput !== undefined) {
-      const syllabus = vault.getSyllabus(courseIdInput);
-      if (!syllabus) {
-        throw new Error(`Syllabus not found for course: ${courseIdInput}`);
-      }
-      const found = findTopicInSyllabus(syllabus, topicIdInput);
-      if (!found) {
-        throw new Error(
-          `Topic "${topicIdInput}" not found in syllabus for course "${courseIdInput}"`,
-        );
-      }
-      topic = found.topic;
-      unit = found.unit;
-    }
-  }
-
-  const courseId = course?.id ?? courseIdInput;
-  const topicId = topic?.id ?? topicIdInput;
-
   const inputLanguage = input.language ?? {};
-  const courseLanguage = course?.language;
   const explanationLanguage =
     trimToUndefined(inputLanguage.explanationLanguage) ??
-    (courseLanguage && courseLanguage.explanationLanguage !== "auto"
-      ? courseLanguage.explanationLanguage
-      : undefined) ??
     trimToUndefined(config.defaultExplanationLanguage) ??
     "auto";
-  const languageNotes = inputLanguage.notes ?? courseLanguage?.notes;
   const language = normalizeLanguagePolicy({
     explanationLanguage,
     terminologyLanguage: "en",
-    ...(languageNotes !== undefined ? { notes: languageNotes } : {}),
+    ...(inputLanguage.notes !== undefined ? { notes: inputLanguage.notes } : {}),
   });
-
-  const objectiveSource =
-    input.syllabusObjectives !== undefined
-      ? input.syllabusObjectives
-      : topic?.objectives;
-  const syllabusObjectives =
-    objectiveSource !== undefined
-      ? objectiveSource
-          .map((objective) => objective.trim())
-          .filter((objective) => objective.length > 0)
-      : undefined;
-
-  const materialRefs: MaterialRef[] | undefined =
-    input.materialRefs !== undefined
-      ? input.materialRefs
-      : topic?.materialRefs;
-  const examConstraints =
-    trimToUndefined(input.examConstraints) ??
-    trimToUndefined(course?.examStyle);
-  const estimatedMinutes =
-    input.estimatedMinutes ?? topic?.estimatedMinutes;
 
   const graphPropositions = resolveGraphPropositions(
     config.learnHarnessDataDir,
@@ -527,16 +348,13 @@ async function handleOpenSession(
     ...(input.projectContext !== undefined
       ? { projectContext: input.projectContext }
       : {}),
-    ...(course !== undefined ? { course } : {}),
-    ...(topic !== undefined ? { topic } : {}),
-    ...(unit !== undefined ? { unit } : {}),
-    ...(courseId !== undefined ? { courseId } : {}),
-    ...(topicId !== undefined ? { topicId } : {}),
-    ...(syllabusObjectives !== undefined ? { syllabusObjectives } : {}),
-    ...(examConstraints !== undefined ? { examConstraints } : {}),
-    ...(materialRefs !== undefined ? { materialRefs } : {}),
+    ...(input.materialRefs !== undefined
+      ? { materialRefs: input.materialRefs }
+      : {}),
     ...(graphPropositions.length > 0 ? { graphPropositions } : {}),
-    ...(estimatedMinutes !== undefined ? { estimatedMinutes } : {}),
+    ...(input.estimatedMinutes !== undefined
+      ? { estimatedMinutes: input.estimatedMinutes }
+      : {}),
   };
   const brief = buildSessionBrief(briefInput);
 
@@ -558,21 +376,17 @@ async function handleOpenSession(
     goal: brief.goal,
     openingPrompt,
     language,
-    ...(courseId !== undefined ? { courseId } : {}),
-    ...(topicId !== undefined ? { topicId } : {}),
-    ...(syllabusObjectives !== undefined && syllabusObjectives.length > 0
-      ? { syllabusObjectives }
-      : {}),
-    ...(examConstraints !== undefined ? { examConstraints } : {}),
-    ...(materialRefs !== undefined && materialRefs.length > 0
-      ? { materialRefs }
+    ...(input.materialRefs !== undefined && input.materialRefs.length > 0
+      ? { materialRefs: input.materialRefs }
       : {}),
     ...(input.projectContext !== undefined
       ? { projectContext: input.projectContext }
       : {}),
     ...(graphPropositions.length > 0 ? { graphPropositions } : {}),
     ...(input.priority !== undefined ? { priority: input.priority } : {}),
-    ...(estimatedMinutes !== undefined ? { estimatedMinutes } : {}),
+    ...(input.estimatedMinutes !== undefined
+      ? { estimatedMinutes: input.estimatedMinutes }
+      : {}),
     ...(createdByThread !== undefined ? { createdByThread } : {}),
   };
   const request = bridge.createRequest(requestInput);
@@ -602,10 +416,10 @@ async function handleQueueList(
 ): Promise<unknown> {
   const config = ctx.resolveConfig();
   const bridge = ctx.bridge(config);
-  const courseId = trimToUndefined(input.courseId);
+  const projectName = trimToUndefined(input.projectName);
   const requests = bridge.listRequests({
     ...(input.status !== undefined ? { status: input.status } : {}),
-    ...(courseId !== undefined ? { courseId } : {}),
+    ...(projectName !== undefined ? { projectName } : {}),
     ...(input.sourceType !== undefined
       ? { sourceType: input.sourceType }
       : {}),
@@ -645,15 +459,18 @@ async function handleListSessions(
 ): Promise<unknown> {
   const config = ctx.resolveConfig();
   const bridge = ctx.bridge(config);
-  const courseId = trimToUndefined(input.courseId);
+  const projectName = trimToUndefined(input.projectName);
   const chats = listLearnHarnessChats(
     config.learnHarnessDataDir,
     bridge.readSessionsMap(),
   );
 
   let filtered = chats;
-  if (courseId !== undefined) {
-    filtered = filtered.filter((chat) => chat.link?.courseId === courseId);
+  if (projectName !== undefined) {
+    const target = projectName.toLowerCase();
+    filtered = filtered.filter(
+      (chat) => chat.link?.projectName?.trim().toLowerCase() === target,
+    );
   }
   if (input.compactionRiskOnly === true) {
     filtered = filtered.filter((chat) => chat.compactionRisk);
@@ -695,6 +512,7 @@ async function handleGetSessionDigest(
     graphNodes: graph.nodes,
     graphChains: graph.chains,
     outcomes: digest.link?.outcomes ?? [],
+    savedNotes: digest.link?.savedNotes ?? [],
   };
 }
 
@@ -705,488 +523,14 @@ async function handleQueryGraph(
   const config = ctx.resolveConfig();
   const bridge = ctx.bridge(config);
   const query = trimToUndefined(input.query);
-  const courseId = trimToUndefined(input.courseId);
-  const topicId = trimToUndefined(input.topicId);
+  const projectName = trimToUndefined(input.projectName);
   const chatId = trimToUndefined(input.chatId);
   return queryGraph(config.learnHarnessDataDir, bridge.readSessionsMap(), {
     ...(query !== undefined ? { query } : {}),
-    ...(courseId !== undefined ? { courseId } : {}),
-    ...(topicId !== undefined ? { topicId } : {}),
+    ...(projectName !== undefined ? { projectName } : {}),
     ...(chatId !== undefined ? { chatId } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
   });
-}
-
-interface StudyRecommendation {
-  courseId: string;
-  courseCode?: string;
-  courseTitle: string;
-  topicId: string;
-  topicTitle: string;
-  status: Topic["status"];
-  targetDepth: Topic["targetDepth"];
-  mode: SessionMode;
-  priority: "low" | "normal" | "high";
-  estimatedMinutes: number;
-  examWeight?: number;
-  reason: string;
-}
-
-function buildRecommendation(
-  course: CourseConfig,
-  topic: Topic,
-): StudyRecommendation {
-  const rawMinutes = topic.estimatedMinutes ?? DEFAULT_RECOMMENDED_MINUTES;
-  const estimatedMinutes = Math.max(
-    MIN_RECOMMENDED_MINUTES,
-    Math.min(MAX_RECOMMENDED_MINUTES, Math.round(rawMinutes)),
-  );
-  const mode: SessionMode =
-    topic.status === "needs_practice" ? "practice" : "teach";
-  let priority: "low" | "normal" | "high" = "normal";
-  if (
-    topic.status === "needs_practice" ||
-    (topic.examWeight !== undefined && topic.examWeight >= 4)
-  ) {
-    priority = "high";
-  }
-  let reason = "Next eligible topic based on prerequisites and exam weight.";
-  if (topic.status === "needs_practice") {
-    reason = "Needs practice based on recent session evidence.";
-  } else if (topic.status === "in_progress") {
-    reason = "Continue an in-progress topic.";
-  }
-  return {
-    courseId: course.id,
-    ...(course.code !== undefined ? { courseCode: course.code } : {}),
-    courseTitle: course.title,
-    topicId: topic.id,
-    topicTitle: topic.title,
-    status: topic.status,
-    targetDepth: topic.targetDepth,
-    mode,
-    priority,
-    estimatedMinutes,
-    ...(topic.examWeight !== undefined ? { examWeight: topic.examWeight } : {}),
-    reason,
-  };
-}
-
-async function handleCurriculumOverview(
-  input: z.output<z.ZodObject<typeof curriculumOverviewShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-  const bridge = ctx.bridge(config);
-  const sessionsMap = bridge.readSessionsMap();
-  const courses = vault.listCourses();
-  const chats = listLearnHarnessChats(config.learnHarnessDataDir, sessionsMap);
-  const compactionRiskChats = chats
-    .filter((chat) => chat.compactionRisk)
-    .map((chat) => ({
-      chatId: chat.id,
-      title: chat.title,
-      updatedAt: chat.updatedAt,
-      messageCount: chat.messageCount,
-      fileBytes: chat.fileBytes,
-      compactionReasons: chat.compactionReasons,
-      ...(chat.link?.courseId !== undefined
-        ? { courseId: chat.link.courseId }
-        : {}),
-      ...(chat.link?.topicId !== undefined
-        ? { topicId: chat.link.topicId }
-        : {}),
-    }));
-
-  const pendingRequests = bridge.listRequests({ status: "pending" });
-  const upcomingDeadlines = vault.getUpcomingDeadlines(input.withinDays);
-  const recommendations: StudyRecommendation[] = [];
-
-  const courseSummaries = courses.map((course) => {
-    const syllabus = vault.getSyllabus(course.id);
-    const mastery = {
-      total: 0,
-      not_started: 0,
-      in_progress: 0,
-      needs_practice: 0,
-      mastered: 0,
-    };
-    for (const unit of syllabus?.units ?? []) {
-      for (const topic of unit.topics) {
-        mastery.total += 1;
-        mastery[topic.status] += 1;
-      }
-    }
-    const graph = queryGraph(config.learnHarnessDataDir, sessionsMap, {
-      courseId: course.id,
-      limit: 200,
-    });
-    const recommendedTopics = vault
-      .recommendNextTopics(course.id)
-      .slice(0, MAX_RECOMMENDATIONS_PER_COURSE);
-    const courseRecommendations = recommendedTopics.map((topic) =>
-      buildRecommendation(course, topic),
-    );
-    recommendations.push(...courseRecommendations);
-    return {
-      id: course.id,
-      title: course.title,
-      ...(course.code !== undefined ? { code: course.code } : {}),
-      ...(course.term !== undefined ? { term: course.term } : {}),
-      mastery,
-      graphNodeCount: graph.totalMatched,
-      materialsIndexed: vault.getMaterialsIndex(course.id)?.entries.length ?? 0,
-      recommendedTopicIds: recommendedTopics.map((topic) => topic.id),
-      recommendations: courseRecommendations,
-    };
-  });
-
-  const totals = {
-    courses: courses.length,
-    topics: courseSummaries.reduce(
-      (sum, course) => sum + course.mastery.total,
-      0,
-    ),
-    mastered: courseSummaries.reduce(
-      (sum, course) => sum + course.mastery.mastered,
-      0,
-    ),
-    graphNodesAcrossCourses: courseSummaries.reduce(
-      (sum, course) => sum + course.graphNodeCount,
-      0,
-    ),
-    compactionRiskChats: compactionRiskChats.length,
-    pendingQueue: pendingRequests.length,
-  };
-
-  return {
-    generatedAt: ctx.now().toISOString(),
-    withinDays: input.withinDays ?? null,
-    courses: courseSummaries,
-    upcomingDeadlines,
-    recommendations,
-    compactionRiskChats,
-    pendingQueueCount: pendingRequests.length,
-    totals,
-  };
-}
-
-async function handleGetCourse(
-  input: z.output<z.ZodObject<typeof getCourseShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const courseId = requireNonEmpty(input.courseId, "courseId");
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-  const bridge = ctx.bridge(config);
-  const course = vault.getCourse(courseId);
-  if (!course) {
-    throw new Error(`Course not found: ${courseId}`);
-  }
-  const syllabus = vault.getSyllabus(courseId);
-  const index = vault.getMaterialsIndex(courseId);
-  const linkedSessions = bridge.getSessionsForCourse(courseId);
-  const graph = queryGraph(
-    config.learnHarnessDataDir,
-    bridge.readSessionsMap(),
-    { courseId, limit: 200 },
-  );
-
-  const countsByKind: Record<string, number> = {};
-  if (index) {
-    for (const entry of index.entries) {
-      countsByKind[entry.kind] = (countsByKind[entry.kind] ?? 0) + 1;
-    }
-  }
-  const materialsIndexSummary = {
-    exists: index !== null,
-    entryCount: index?.entries.length ?? 0,
-    pdfCount: index
-      ? index.entries.filter(
-          (entry) =>
-            entry.kind === "pdf" ||
-            entry.pageCount !== undefined ||
-            entry.path.toLowerCase().endsWith(".pdf"),
-        ).length
-      : 0,
-    countsByKind,
-    roots: index?.roots ?? [],
-    lastGeneratedAt: index?.generatedAt ?? null,
-    warningCount: index?.warnings.length ?? 0,
-    warnings: index?.warnings ?? [],
-  };
-
-  let unitCount = 0;
-  let topicCount = 0;
-  for (const unit of syllabus?.units ?? []) {
-    unitCount += 1;
-    topicCount += unit.topics.length;
-  }
-
-  return {
-    courseId,
-    course,
-    syllabus,
-    materialsIndexSummary,
-    linkedSessions,
-    graphNodeCount: graph.totalMatched,
-    unitCount,
-    topicCount,
-  };
-}
-
-async function handleUpsertCourse(
-  input: z.output<z.ZodObject<typeof upsertCourseShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const rawCourseId =
-    trimToUndefined(input.courseId) ?? trimToUndefined(input.id);
-  if (rawCourseId === undefined) {
-    throw new Error("courseId is required.");
-  }
-  const courseId = assertValidCourseSlug(rawCourseId);
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-  const existing = vault.getCourse(courseId);
-
-  const title =
-    input.title !== undefined ? input.title.trim() : existing?.title;
-  if (!title) {
-    throw new Error(`title is required when creating course "${courseId}".`);
-  }
-
-  const language = normalizeLanguagePolicy({
-    ...(existing?.language ?? {}),
-    ...(input.language ?? {}),
-    terminologyLanguage: "en",
-  });
-
-  if (input.materialRoots !== undefined) {
-    for (const rawRoot of input.materialRoots) {
-      const trimmed = rawRoot.trim();
-      if (trimmed.length === 0) continue;
-      const resolved = path.isAbsolute(trimmed)
-        ? trimmed
-        : path.resolve(config.vaultDir, trimmed);
-      if (isFilesystemRoot(trimmed) || isFilesystemRoot(resolved)) {
-        throw new Error(
-          `materialRoots entry "${rawRoot}" cannot be a filesystem root.`,
-        );
-      }
-    }
-  }
-
-  const courseConfig = {
-    id: courseId,
-    ...(input.code !== undefined
-      ? { code: input.code }
-      : existing?.code !== undefined
-        ? { code: existing.code }
-        : {}),
-    title,
-    ...(input.term !== undefined
-      ? { term: input.term }
-      : existing?.term !== undefined
-        ? { term: existing.term }
-        : {}),
-    language,
-    ...(input.examStyle !== undefined
-      ? { examStyle: input.examStyle }
-      : existing?.examStyle !== undefined
-        ? { examStyle: existing.examStyle }
-        : {}),
-    materialRoots: input.materialRoots ?? existing?.materialRoots ?? [],
-    deadlines: input.deadlines ?? existing?.deadlines ?? [],
-    ...(input.notes !== undefined
-      ? { notes: input.notes }
-      : existing?.notes !== undefined
-        ? { notes: existing.notes }
-        : {}),
-  };
-
-  let syllabusInput: SyllabusInput | undefined;
-  if (input.syllabus !== undefined) {
-    syllabusInput = {
-      version: 1,
-      courseId,
-      updatedAt: input.syllabus.updatedAt ?? ctx.now().toISOString(),
-      units: input.syllabus.units ?? [],
-    };
-  }
-
-  const saved = vault.upsertCourse(courseConfig, syllabusInput);
-  return {
-    courseId,
-    created: existing === null,
-    course: saved,
-    syllabus: vault.getSyllabus(courseId),
-    syllabusSaved: syllabusInput !== undefined,
-  };
-}
-
-async function handleUpdateTopic(
-  input: z.output<z.ZodObject<typeof updateTopicShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const courseId = requireNonEmpty(input.courseId, "courseId");
-  const topicId = requireNonEmpty(input.topicId, "topicId");
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-
-  const patch: TopicPatch = {};
-  if (input.status !== undefined) patch.status = input.status;
-  if (input.notes !== undefined) patch.notes = input.notes;
-  if (input.objectives !== undefined) patch.objectives = input.objectives;
-  if (input.materialRefs !== undefined) patch.materialRefs = input.materialRefs;
-  if (input.targetDepth !== undefined) patch.targetDepth = input.targetDepth;
-  if (input.examWeight !== undefined) patch.examWeight = input.examWeight;
-  if (input.estimatedMinutes !== undefined) {
-    patch.estimatedMinutes = input.estimatedMinutes;
-  }
-  if (input.linkedChatIds !== undefined) {
-    patch.linkedChatIds = input.linkedChatIds;
-  }
-
-  const updatedFields = Object.keys(patch);
-  if (updatedFields.length === 0) {
-    throw new Error("Provide at least one topic field to update.");
-  }
-
-  const updated = vault.updateTopic(courseId, topicId, patch);
-  return {
-    courseId,
-    topicId,
-    updatedFields,
-    topic: updated,
-  };
-}
-
-async function handleIndexMaterials(
-  input: z.output<z.ZodObject<typeof indexMaterialsShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const courseId = requireNonEmpty(input.courseId, "courseId");
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-  const course = vault.getCourse(courseId);
-  if (!course) {
-    throw new Error(`Course not found: ${courseId}`);
-  }
-
-  const configuredRoots =
-    input.roots !== undefined && input.roots.length > 0
-      ? input.roots
-      : course.materialRoots;
-  const roots: string[] = [];
-  for (const rawRoot of configuredRoots) {
-    const trimmed = rawRoot.trim();
-    if (trimmed.length === 0) continue;
-    const resolved = path.isAbsolute(trimmed)
-      ? trimmed
-      : path.resolve(config.vaultDir, trimmed);
-    if (isFilesystemRoot(trimmed) || isFilesystemRoot(resolved)) {
-      throw new Error(
-        `Material root "${rawRoot}" cannot be a filesystem root.`,
-      );
-    }
-    roots.push(resolved);
-  }
-
-  const index = await indexCourseMaterials(roots, {
-    now: ctx.now,
-    ...(input.maxFiles !== undefined ? { maxFiles: input.maxFiles } : {}),
-    ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
-    ...(input.maxPdfPages !== undefined
-      ? { maxPdfPages: input.maxPdfPages }
-      : {}),
-  });
-  const saved = vault.saveMaterialsIndex(courseId, index);
-
-  const countsByKind: Record<string, number> = {};
-  for (const entry of saved.entries) {
-    countsByKind[entry.kind] = (countsByKind[entry.kind] ?? 0) + 1;
-  }
-  return {
-    courseId,
-    filesIndexed: saved.entries.length,
-    entryCount: saved.entries.length,
-    pdfCount: saved.entries.filter(
-      (entry) =>
-        entry.kind === "pdf" ||
-        entry.pageCount !== undefined ||
-        entry.path.toLowerCase().endsWith(".pdf"),
-    ).length,
-    countsByKind,
-    roots: saved.roots,
-    generatedAt: saved.generatedAt,
-    warningCount: saved.warnings.length,
-    warnings: saved.warnings,
-  };
-}
-
-async function handleSearchMaterials(
-  input: z.output<z.ZodObject<typeof searchMaterialsShape>>,
-  ctx: ToolContext,
-): Promise<unknown> {
-  const query = requireNonEmpty(input.query, "query");
-  const config = ctx.resolveConfig();
-  const vault = ctx.vault(config);
-  const limit = input.limit ?? 10;
-  const courseId = trimToUndefined(input.courseId);
-
-  let courses: CourseConfig[];
-  if (courseId !== undefined) {
-    const course = vault.getCourse(courseId);
-    if (!course) {
-      throw new Error(`Course not found: ${courseId}`);
-    }
-    courses = [course];
-  } else {
-    courses = vault.listCourses();
-  }
-
-  const skippedCourses: Array<{ courseId: string; reason: string }> = [];
-  const allResults: Array<
-    MaterialSearchResult & { courseId: string; courseTitle: string }
-  > = [];
-  for (const course of courses) {
-    const index = vault.getMaterialsIndex(course.id);
-    if (!index) {
-      skippedCourses.push({
-        courseId: course.id,
-        reason: "No materials index found.",
-      });
-      continue;
-    }
-    const found = searchMaterialsIndex(index, query, {
-      limit,
-      ...(input.kind !== undefined ? { kind: input.kind } : {}),
-    });
-    for (const result of found) {
-      allResults.push({
-        courseId: course.id,
-        courseTitle: course.title,
-        ...result,
-      });
-    }
-  }
-
-  allResults.sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.courseId.localeCompare(b.courseId) ||
-      a.path.localeCompare(b.path),
-  );
-  const results = allResults.slice(0, limit);
-  return {
-    query,
-    searchedCourseIds: courses.map((course) => course.id),
-    totalMatches: allResults.length,
-    count: results.length,
-    results,
-    skippedCourses,
-  };
 }
 
 async function handleConfig(
@@ -1201,13 +545,6 @@ async function handleConfig(
 
   const configFilePath = ctx.configFilePath();
   const updates: UserConfigFile = {};
-  const vaultDir = trimToUndefined(input.vaultDir);
-  if (vaultDir !== undefined) {
-    if (isFilesystemRoot(vaultDir)) {
-      throw new Error("vaultDir cannot be a filesystem root.");
-    }
-    updates.vaultDir = vaultDir;
-  }
   const bridgeDir = trimToUndefined(input.bridgeDir);
   if (bridgeDir !== undefined) {
     if (isFilesystemRoot(bridgeDir)) {
@@ -1261,13 +598,7 @@ export interface ToolHandlers {
   learnharness_list_sessions: ToolHandler;
   learnharness_get_session_digest: ToolHandler;
   learnharness_query_graph: ToolHandler;
-  curriculum_overview: ToolHandler;
-  curriculum_get_course: ToolHandler;
-  curriculum_upsert_course: ToolHandler;
-  curriculum_update_topic: ToolHandler;
-  curriculum_index_materials: ToolHandler;
-  curriculum_search_materials: ToolHandler;
-  curriculum_config: ToolHandler;
+  learnharness_config: ToolHandler;
 }
 
 function defineTool<TShape extends z.ZodRawShape>(
@@ -1327,37 +658,7 @@ export function createToolHandlers(
       ctx,
       handleQueryGraph,
     ),
-    curriculum_overview: defineTool(
-      curriculumOverviewShape,
-      ctx,
-      handleCurriculumOverview,
-    ),
-    curriculum_get_course: defineTool(
-      getCourseShape,
-      ctx,
-      handleGetCourse,
-    ),
-    curriculum_upsert_course: defineTool(
-      upsertCourseShape,
-      ctx,
-      handleUpsertCourse,
-    ),
-    curriculum_update_topic: defineTool(
-      updateTopicShape,
-      ctx,
-      handleUpdateTopic,
-    ),
-    curriculum_index_materials: defineTool(
-      indexMaterialsShape,
-      ctx,
-      handleIndexMaterials,
-    ),
-    curriculum_search_materials: defineTool(
-      searchMaterialsShape,
-      ctx,
-      handleSearchMaterials,
-    ),
-    curriculum_config: defineTool(configShape, ctx, handleConfig),
+    learnharness_config: defineTool(configShape, ctx, handleConfig),
   };
 }
 
@@ -1366,7 +667,7 @@ export function createToolHandlers(
 /* -------------------------------------------------------------------------- */
 
 export const MCP_SERVER_NAME = "t3-learnharness-mcp";
-export const MCP_SERVER_VERSION = "0.1.0";
+export const MCP_SERVER_VERSION = "0.2.0";
 
 export const TOOL_NAMES = [
   "learnharness_open_session",
@@ -1375,13 +676,7 @@ export const TOOL_NAMES = [
   "learnharness_list_sessions",
   "learnharness_get_session_digest",
   "learnharness_query_graph",
-  "curriculum_overview",
-  "curriculum_get_course",
-  "curriculum_upsert_course",
-  "curriculum_update_topic",
-  "curriculum_index_materials",
-  "curriculum_search_materials",
-  "curriculum_config",
+  "learnharness_config",
 ] as const;
 
 export function createMcpServer(
@@ -1398,7 +693,7 @@ export function createMcpServer(
     "learnharness_open_session",
     {
       description:
-        "Queue a pending LearnHarness study session request (confirmation-gated; never auto-started) enriched from the vault, optional project context, and graph nodes.",
+        "Queue a pending LearnHarness study session request (confirmation-gated; never auto-started) from codebase context or an ad-hoc goal, optionally enriched with reference files and knowledge-graph nodes.",
       inputSchema: openSessionShape,
     },
     handlers.learnharness_open_session,
@@ -1423,7 +718,7 @@ export function createMcpServer(
     "learnharness_list_sessions",
     {
       description:
-        "List LearnHarness chats with session links, optionally filtered by course or compaction risk.",
+        "List LearnHarness chats with session links, optionally filtered by projectName or compaction risk.",
       inputSchema: listSessionsShape,
     },
     handlers.learnharness_list_sessions,
@@ -1432,7 +727,7 @@ export function createMcpServer(
     "learnharness_get_session_digest",
     {
       description:
-        "Get a bounded digest of a LearnHarness chat, enriched with attributed graph nodes and recorded outcomes.",
+        "Get a bounded digest of a LearnHarness chat, enriched with attributed graph nodes, recorded outcomes, and takeaways saved for T3 Code.",
       inputSchema: getSessionDigestShape,
     },
     handlers.learnharness_get_session_digest,
@@ -1441,73 +736,19 @@ export function createMcpServer(
     "learnharness_query_graph",
     {
       description:
-        "Query the LearnHarness knowledge graph with course/topic/chat attribution.",
+        "Query the LearnHarness knowledge graph with project and chat attribution.",
       inputSchema: queryGraphShape,
     },
     handlers.learnharness_query_graph,
   );
   server.registerTool(
-    "curriculum_overview",
+    "learnharness_config",
     {
       description:
-        "Macro dashboard: courses with mastery counts, graph node counts, deadlines, compaction-risk chats, pending queue count, and recommended bounded study sessions.",
-      inputSchema: curriculumOverviewShape,
-    },
-    handlers.curriculum_overview,
-  );
-  server.registerTool(
-    "curriculum_get_course",
-    {
-      description:
-        "Get a course config, syllabus, materials index summary, linked sessions, and course-attributed graph node count.",
-      inputSchema: getCourseShape,
-    },
-    handlers.curriculum_get_course,
-  );
-  server.registerTool(
-    "curriculum_upsert_course",
-    {
-      description:
-        "Create or update a course config and optional syllabus, validating the slug and pinning technical terminology to English.",
-      inputSchema: upsertCourseShape,
-    },
-    handlers.curriculum_upsert_course,
-  );
-  server.registerTool(
-    "curriculum_update_topic",
-    {
-      description:
-        "Update a syllabus topic's status, notes, objectives, material refs, target depth, exam weight, estimated minutes, or linked chats.",
-      inputSchema: updateTopicShape,
-    },
-    handlers.curriculum_update_topic,
-  );
-  server.registerTool(
-    "curriculum_index_materials",
-    {
-      description:
-        "Index a course's material roots (or an explicit roots override) and save materials-index.json with summary stats.",
-      inputSchema: indexMaterialsShape,
-    },
-    handlers.curriculum_index_materials,
-  );
-  server.registerTool(
-    "curriculum_search_materials",
-    {
-      description:
-        "Search indexed course materials across one course or all courses.",
-      inputSchema: searchMaterialsShape,
-    },
-    handlers.curriculum_search_materials,
-  );
-  server.registerTool(
-    "curriculum_config",
-    {
-      description:
-        "Read resolved LearnHarness config and config file path, optionally updating user config settings while keeping terminology pinned to English. learnHarnessExePath is read-only via MCP.",
+        "Read resolved LearnHarness bridge config and config file path, optionally updating user config settings while keeping terminology pinned to English. learnHarnessExePath is read-only via MCP.",
       inputSchema: configShape,
     },
-    handlers.curriculum_config,
+    handlers.learnharness_config,
   );
 
   return server;

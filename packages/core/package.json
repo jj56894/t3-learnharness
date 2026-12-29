@@ -1,6 +1,6 @@
 {
   "name": "@t3-learnharness/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -24,14 +24,6 @@
       "types": "./dist/bridge-store.d.ts",
       "import": "./dist/bridge-store.js"
     },
-    "./vault-store": {
-      "types": "./dist/vault-store.d.ts",
-      "import": "./dist/vault-store.js"
-    },
-    "./material-indexer": {
-      "types": "./dist/material-indexer.d.ts",
-      "import": "./dist/material-indexer.js"
-    },
     "./learnharness-reader": {
       "types": "./dist/learnharness-reader.d.ts",
       "import": "./dist/learnharness-reader.js"
@@ -49,8 +41,6 @@
     "test": "node --test dist/tests/*.test.js"
   },
   "dependencies": {
-    "zod": "^3.24.2",
-    "yaml": "^2.7.0",
-    "pdfjs-dist": "^6.2.108"
+    "zod": "^3.24.2"
   }
 }

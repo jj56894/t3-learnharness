@@ -15,8 +15,6 @@ const moduleNames = [
   "schemas",
   "fs-utils",
   "bridge-store",
-  "vault-store",
-  "material-indexer",
   "learnharness-reader",
   "prompt-builder",
 ];

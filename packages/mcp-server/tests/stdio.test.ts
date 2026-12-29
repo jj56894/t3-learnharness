@@ -16,7 +16,7 @@ function delay(ms: number): Promise<void> {
 }
 
 test(
-  "stdio server speaks clean JSON-RPC: tools/list shows all 13 tools and tools/call works",
+  "stdio server speaks clean JSON-RPC: tools/list shows all 7 tools and tools/call works",
   { timeout: 30_000 },
   async (t) => {
     assert.equal(
@@ -30,7 +30,6 @@ test(
       cwd: packageRoot,
       env: {
         ...f.env,
-        T3_LH_VAULT_DIR: f.vaultDir,
         T3_LH_BRIDGE_DIR: f.bridgeDir,
         T3_LH_DATA_DIR: f.dataDir,
         T3_LH_EXE_PATH: f.exePath,
@@ -154,7 +153,7 @@ test(
 
       const toolsList = await request("tools/list", {});
       assert.ok(Array.isArray(toolsList.tools));
-      assert.equal(toolsList.tools.length, 13);
+      assert.equal(toolsList.tools.length, 7);
       const listedNames = toolsList.tools
         .map((tool: any) => tool.name)
         .sort();
@@ -164,28 +163,29 @@ test(
         assert.ok(tool.inputSchema);
       }
 
-      const overviewCall = await request("tools/call", {
-        name: "curriculum_overview",
-        arguments: { withinDays: 10 },
+      const listCall = await request("tools/call", {
+        name: "learnharness_list_sessions",
+        arguments: { projectName: "mini-torch" },
       });
-      assert.notEqual(overviewCall.isError, true);
-      const overview = JSON.parse(overviewCall.content[0].text);
-      assert.equal(overview.courses.length, 2);
-      assert.ok(Array.isArray(overview.upcomingDeadlines));
-      assert.ok(
-        overview.recommendations.some(
-          (recommendation: any) => recommendation.topicId === "g1",
-        ),
-      );
+      assert.notEqual(listCall.isError, true);
+      const listed = JSON.parse(listCall.content[0].text);
+      assert.equal(listed.count, 1);
+      assert.equal(listed.sessions[0].id, "chat_a");
 
       const openCall = await request("tools/call", {
         name: "learnharness_open_session",
         arguments: {
-          sourceType: "curriculum",
+          sourceType: "codebase",
           goal: "Stdio smoke session",
-          courseId: "cs101",
-          topicId: "t1",
+          projectContext: {
+            projectName: "mini-torch",
+            projectRoot: f.projectDir,
+            repoSummary: "Minimal training loop",
+            focusQuestion: "How does loss scaling work?",
+            keyFiles: [{ path: "src/train.py", role: "training loop" }],
+          },
           graphNodeIds: ["n1", "n2"],
+          language: { explanationLanguage: "bs" },
           focusApp: false,
         },
       });
@@ -202,8 +202,7 @@ test(
       assert.equal(fs.existsSync(requestFile), true);
       const persisted = JSON.parse(fs.readFileSync(requestFile, "utf8"));
       assert.equal(persisted.status, "pending");
-      assert.equal(persisted.courseId, "cs101");
-      assert.equal(persisted.topicId, "t1");
+      assert.equal(persisted.projectContext.projectName, "mini-torch");
       assert.equal(persisted.graphPropositions.length, 2);
       assert.deepEqual(persisted.language, {
         explanationLanguage: "bs",

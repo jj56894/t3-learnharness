@@ -18,13 +18,11 @@ test("BridgeStore creates, reads, lists, starts, and updates requests", (t) => {
   const store = new BridgeStore(bridgeDir, { now: () => currentTime });
 
   const first = store.createRequest({
-    sourceType: "curriculum",
+    sourceType: "adhoc",
     mode: "teach",
     title: "Recursion basics",
     goal: "Understand recursion",
     openingPrompt: "Let's study recursion",
-    courseId: "cs101",
-    topicId: "recursion",
     priority: "high",
     language: { explanationLanguage: "bs" },
   });
@@ -78,12 +76,8 @@ test("BridgeStore creates, reads, lists, starts, and updates requests", (t) => {
     ["req-b"],
   );
   assert.deepEqual(
-    store.listRequests({ courseId: "cs101" }).map((request) => request.id),
-    [first.id],
-  );
-  assert.deepEqual(
-    store.listRequests({ topicId: "recursion" }).map((request) => request.id),
-    [first.id],
+    store.listRequests({ projectName: "t3 learnharness" }).map((request) => request.id),
+    ["req-b"],
   );
   assert.deepEqual(
     store.listRequests({ priority: "low" }).map((request) => request.id),
@@ -91,11 +85,11 @@ test("BridgeStore creates, reads, lists, starts, and updates requests", (t) => {
   );
   assert.deepEqual(
     store
-      .listRequests({ sourceType: "curriculum", mode: "teach" })
+      .listRequests({ sourceType: "adhoc", mode: "teach" })
       .map((request) => request.id),
     [first.id],
   );
-  assert.deepEqual(store.listRequests({ courseId: "missing" }), []);
+  assert.deepEqual(store.listRequests({ projectName: "missing" }), []);
 
   // Corrupt and unrelated files in requests/ are ignored.
   writeFile(path.join(bridgeDir, "requests", "broken.json"), "{ nope");
@@ -127,7 +121,7 @@ test("BridgeStore creates, reads, lists, starts, and updates requests", (t) => {
   assert.equal(reloaded?.status, "dismissed");
 });
 
-test("BridgeStore manages session links, outcomes, and persistence", (t) => {
+test("BridgeStore manages session links, outcomes, saved notes, and persistence", (t) => {
   const bridgeDir = createTempDir(t, "t3lh-bridge-sessions");
   let currentTime = new Date("2025-02-01T08:00:00.000Z");
   const advance = (ms = 1000): void => {
@@ -137,34 +131,37 @@ test("BridgeStore manages session links, outcomes, and persistence", (t) => {
 
   assert.deepEqual(store.readSessionsMap(), { version: 1, links: {} });
   assert.equal(store.getSessionByChatId("chat-1"), null);
-  assert.deepEqual(store.getSessionsForCourse("cs101"), []);
+  assert.deepEqual(store.getSessionsForProject("T3 LearnHarness"), []);
   assert.throws(() =>
     store.recordOutcome("chat-1", { summary: "no link yet" }),
+  );
+  assert.throws(() =>
+    store.addSavedNote("chat-1", { source: "selection", markdown: "note" }),
   );
 
   advance();
   const chatOne = store.upsertSessionLink({
     chatId: "chat-1",
     requestId: "req-1",
-    sourceType: "curriculum",
+    sourceType: "codebase",
     mode: "teach",
-    title: "Recursion",
-    courseId: "cs101",
-    topicId: "recursion",
+    title: "Bridge store deep dive",
     linkedAt: "2025-02-01T08:00:05.000Z",
     projectName: "T3 LearnHarness",
+    projectRoot: "/workspace/t3-learnharness",
   });
   assert.equal(chatOne.linkedAt, "2025-02-01T08:00:05.000Z");
   assert.deepEqual(chatOne.outcomes, []);
+  assert.deepEqual(chatOne.savedNotes, []);
   assert.equal(chatOne.lastSyncedAt, undefined);
 
   advance();
   const withOutcome = store.recordOutcome("chat-1", {
-    summary: "Covered base cases",
-    coveredObjectives: ["Explain base cases"],
-    misconceptions: ["Confused base and recursive case"],
+    summary: "Covered atomic writes",
+    coveredObjectives: ["Explain atomic rename"],
+    misconceptions: ["Confused sync vs async fsync"],
     confidence: "medium",
-    recommendedNext: "Practice trace exercises",
+    recommendedNext: "Trace session-map locking",
   });
   assert.equal(withOutcome.outcomes.length, 1);
   assert.equal(withOutcome.outcomes[0].recordedAt, "2025-02-01T08:00:02.000Z");
@@ -172,29 +169,44 @@ test("BridgeStore manages session links, outcomes, and persistence", (t) => {
   assert.equal(withOutcome.lastSyncedAt, "2025-02-01T08:00:02.000Z");
 
   advance();
+  const withNote = store.addSavedNote("chat-1", {
+    source: "selection",
+    markdown: "**Key insight:** `atomicWriteJson` writes a temp file then renames.",
+    messageId: "msg-42",
+  });
+  assert.equal(withNote.savedNotes.length, 1);
+  assert.match(withNote.savedNotes[0].id, /^note_/);
+  assert.equal(withNote.savedNotes[0].source, "selection");
+  assert.equal(withNote.savedNotes[0].messageId, "msg-42");
+
+  advance();
   const merged = store.upsertSessionLink({
     chatId: "chat-1",
     requestId: "req-1",
-    sourceType: "curriculum",
+    sourceType: "codebase",
     mode: "teach",
-    title: "Recursion renamed",
-    courseId: "cs101",
-    topicId: "recursion",
+    title: "Bridge store renamed",
+    projectName: "T3 LearnHarness",
+    projectRoot: "/workspace/t3-learnharness",
     linkedAt: "2099-01-01T00:00:00.000Z",
   });
-  assert.equal(merged.title, "Recursion renamed");
+  assert.equal(merged.title, "Bridge store renamed");
   assert.equal(merged.linkedAt, "2025-02-01T08:00:05.000Z");
-  assert.equal(merged.lastSyncedAt, "2025-02-01T08:00:02.000Z");
   assert.equal(merged.outcomes.length, 1);
+  assert.equal(merged.savedNotes.length, 1);
+
+  advance();
+  const afterDeleteNote = store.deleteSavedNote("chat-1", withNote.savedNotes[0].id);
+  assert.equal(afterDeleteNote.savedNotes.length, 0);
 
   advance();
   store.upsertSessionLink({
     chatId: "chat-2",
-    sourceType: "curriculum",
+    sourceType: "codebase",
     mode: "practice",
-    title: "Graphs",
-    courseId: "cs101",
-    topicId: "graphs",
+    title: "MCP handlers",
+    projectName: "T3 LearnHarness",
+    projectRoot: "/workspace/t3-learnharness",
     linkedAt: "2025-02-01T09:00:00.000Z",
   });
   advance();
@@ -203,24 +215,23 @@ test("BridgeStore manages session links, outcomes, and persistence", (t) => {
     sourceType: "codebase",
     mode: "teach",
     title: "Embeddings",
-    courseId: "cs202",
+    projectName: "PyTorch Fork",
+    projectRoot: "/workspace/pytorch-fork",
     linkedAt: "2025-02-01T10:00:00.000Z",
   });
 
-  assert.equal(store.getSessionByChatId("chat-1")?.title, "Recursion renamed");
+  assert.equal(store.getSessionByChatId("chat-1")?.title, "Bridge store renamed");
   assert.deepEqual(
-    store.getSessionsForCourse("cs101").map((link) => link.chatId),
+    store.getSessionsForProject("T3 LearnHarness").map((link) => link.chatId),
     ["chat-2", "chat-1"],
   );
   assert.deepEqual(
-    store
-      .getSessionsForCourse("cs101", "recursion")
-      .map((link) => link.chatId),
-    ["chat-1"],
+    store.getSessionsForProject("/workspace/pytorch-fork").map((link) => link.chatId),
+    ["chat-3"],
   );
   assert.deepEqual(
-    store.getSessionsForCourse("cs202").map((link) => link.chatId),
-    ["chat-3"],
+    store.listSessionLinks().map((link) => link.chatId),
+    ["chat-3", "chat-2", "chat-1"],
   );
 
   assert.throws(() => store.recordOutcome("chat-missing", { summary: "x" }));
@@ -263,7 +274,7 @@ test("BridgeStore link inputs are validated", (t) => {
   assert.throws(() =>
     store.upsertSessionLink({
       chatId: "",
-      sourceType: "curriculum",
+      sourceType: "codebase",
       mode: "teach",
       title: "Invalid",
       linkedAt: "2025-01-01T00:00:00.000Z",

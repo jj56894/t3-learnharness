@@ -2,13 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
-import { MaterialsIndexSchema } from "@t3-learnharness/core/schemas";
 import type { SessionRequest } from "@t3-learnharness/core/schemas";
 import {
   BridgeStore,
   type CreateRequestInput,
 } from "@t3-learnharness/core/bridge-store";
-import { VaultStore } from "@t3-learnharness/core/vault-store";
 import type {
   NativeTool,
   PluginBackendContext,
@@ -56,22 +54,6 @@ export function setTestEnv(
   });
 }
 
-export function localDateString(base: Date, offsetDays: number): string {
-  const date = new Date(
-    base.getFullYear(),
-    base.getMonth(),
-    base.getDate() + offsetDays,
-    12,
-    0,
-    0,
-    0,
-  );
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 export async function waitFor(
   predicate: () => boolean,
   timeoutMs = 3000,
@@ -90,24 +72,18 @@ export function sleep(ms: number): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Learning fixture (vault + bridge + materials + project files)              */
+/* Learning fixture (bridge + project files + reference files)                */
 /* -------------------------------------------------------------------------- */
 
 export interface LearningFixture {
   rootDir: string;
-  vaultDir: string;
   bridgeDir: string;
   dataDir: string;
   configPath: string;
-  materialsDir: string;
-  slidesPath: string;
-  notesPath: string;
   projectRoot: string;
   projectFile: string;
-  externalMaterialDir: string;
-  externalMaterialFile: string;
+  externalRefFile: string;
   bridgeStore: BridgeStore;
-  vaultStore: VaultStore;
 }
 
 export const LONG_PROJECT_SOURCE = Array.from(
@@ -118,14 +94,12 @@ export const LONG_PROJECT_SOURCE = Array.from(
 
 export function setupLearningFixture(t: TestContext): LearningFixture {
   const rootDir = createTempDir(t, "lh-plugin-fixture");
-  const vaultDir = path.join(rootDir, "vault");
   const bridgeDir = path.join(rootDir, "bridge");
   const dataDir = path.join(rootDir, "data");
   const configPath = path.join(rootDir, "config.json");
 
   setTestEnv(t, {
     T3_LH_CONFIG: configPath,
-    T3_LH_VAULT_DIR: undefined,
     T3_LH_BRIDGE_DIR: undefined,
     T3_LH_DATA_DIR: undefined,
     LH_DATA_DIR: undefined,
@@ -134,7 +108,6 @@ export function setupLearningFixture(t: TestContext): LearningFixture {
     configPath,
     JSON.stringify(
       {
-        vaultDir,
         bridgeDir,
         learnHarnessDataDir: dataDir,
       },
@@ -143,216 +116,59 @@ export function setupLearningFixture(t: TestContext): LearningFixture {
     ),
   );
 
-  const materialsDir = path.join(rootDir, "materials");
-  const slidesPath = path.join(materialsDir, "lecture3-slides.pdf");
-  const notesPath = path.join(materialsDir, "lecture3-notes.md");
-  writeFile(slidesPath, "%PDF-1.4\n% fake test fixture\n");
-  writeFile(notesPath, "# Lecture 3\n\nArray indexing notes\n");
-
   const projectRoot = path.join(rootDir, "project");
   const projectFile = path.join(projectRoot, "src", "app.ts");
   writeFile(projectFile, LONG_PROJECT_SOURCE);
 
-  const externalMaterialDir = path.join(rootDir, "external-materials");
-  const externalMaterialFile = path.join(
-    externalMaterialDir,
-    "extra-notes.md",
-  );
-  writeFile(externalMaterialFile, "External material note about arrays.\n");
+  const externalRefFile = path.join(rootDir, "docs", "design-notes.md");
+  writeFile(externalRefFile, "# Design notes\n\nExplains the training loop.\n");
 
-  const vaultStore = new VaultStore(vaultDir);
   const bridgeStore = new BridgeStore(bridgeDir);
-  const now = new Date();
-  const timestamp = now.toISOString();
-
-  vaultStore.upsertCourse(
-    {
-      id: "cs101",
-      code: "CS101",
-      title: "Intro to Computer Science",
-      term: "Fall 2026",
-      language: { explanationLanguage: "en", terminologyLanguage: "en" },
-      examStyle: "Closed-book written exam",
-      materialRoots: [materialsDir],
-      deadlines: [
-        {
-          id: "midterm",
-          title: "Midterm exam",
-          date: localDateString(now, 3),
-          kind: "midterm",
-        },
-        {
-          id: "final",
-          title: "Final exam",
-          date: localDateString(now, 10),
-          kind: "final",
-        },
-      ],
-    },
-    {
-      version: 1,
-      courseId: "cs101",
-      updatedAt: timestamp,
-      units: [
-        {
-          id: "unit-1",
-          title: "Foundations",
-          description: "Core array and tree ideas",
-          topics: [
-            {
-              id: "basics",
-              title: "Basics",
-              prerequisites: [],
-              objectives: ["Explain variables"],
-              status: "mastered",
-              targetDepth: "working",
-            },
-            {
-              id: "arrays",
-              title: "Arrays",
-              prerequisites: ["basics"],
-              objectives: ["Analyze array indexing"],
-              status: "in_progress",
-              targetDepth: "exam_ready",
-              materialRefs: [
-                {
-                  path: slidesPath,
-                  label: "Lecture 3 slides",
-                  pages: "3-5",
-                  kind: "slides",
-                },
-              ],
-              examWeight: 5,
-              estimatedMinutes: 45,
-            },
-            {
-              id: "trees",
-              title: "Trees",
-              prerequisites: ["arrays"],
-              objectives: ["Traverse trees"],
-              status: "needs_practice",
-              targetDepth: "working",
-            },
-            {
-              id: "graphs",
-              title: "Graphs",
-              prerequisites: ["basics"],
-              objectives: ["Model graphs"],
-              status: "not_started",
-              targetDepth: "awareness",
-            },
-          ],
-        },
-      ],
-    },
-  );
-
-  vaultStore.saveMaterialsIndex(
-    "cs101",
-    MaterialsIndexSchema.parse({
-      version: 1,
-      generatedAt: timestamp,
-      roots: [materialsDir],
-      entries: [
-        {
-          path: slidesPath,
-          label: "lecture3-slides",
-          kind: "slides",
-          sizeBytes: 28,
-          mtimeMs: now.getTime(),
-          pageCount: 10,
-          outline: [],
-          headings: [
-            { title: "Array indexing", level: 1, page: 3, endPage: 5 },
-          ],
-          sections: [
-            {
-              title: "Array indexing",
-              level: 1,
-              page: 3,
-              endPage: 5,
-              snippet:
-                "Arrays store contiguous elements and index from zero.",
-            },
-          ],
-          summarySnippets: [
-            "Arrays store contiguous elements and index from zero.",
-          ],
-          lastIndexedAt: timestamp,
-        },
-        {
-          path: notesPath,
-          label: "lecture3-notes",
-          kind: "notes",
-          sizeBytes: 42,
-          mtimeMs: now.getTime(),
-          lineCount: 20,
-          outline: [],
-          headings: [
-            {
-              title: "Array indexing",
-              level: 2,
-              line: 5,
-              endLine: 10,
-              snippet: "Array indexing costs O(1) per access.",
-            },
-          ],
-          sections: [
-            {
-              title: "Array indexing",
-              level: 2,
-              line: 5,
-              endLine: 10,
-              snippet: "Array indexing costs O(1) per access.",
-            },
-          ],
-          summarySnippets: ["Array indexing costs O(1) per access."],
-          lastIndexedAt: timestamp,
-        },
-      ],
-      warnings: [],
-    }),
-  );
 
   return {
     rootDir,
-    vaultDir,
     bridgeDir,
     dataDir,
     configPath,
-    materialsDir,
-    slidesPath,
-    notesPath,
     projectRoot,
     projectFile,
-    externalMaterialDir,
-    externalMaterialFile,
+    externalRefFile,
     bridgeStore,
-    vaultStore,
   };
 }
 
-export function createCurriculumRequest(
+export function createCodebaseRequest(
   fixture: LearningFixture,
   overrides: Partial<CreateRequestInput> = {},
 ): SessionRequest {
   return fixture.bridgeStore.createRequest({
-    sourceType: "curriculum",
+    sourceType: "codebase",
     mode: "teach",
-    title: "Arrays deep dive",
-    goal: "Understand array indexing and complexity",
+    title: "mini-torch: gradient accumulation",
+    goal: "Understand how loss scaling interacts with gradient accumulation",
     openingPrompt:
-      "Teach me array indexing with examples from Lecture 3, then quiz me.",
-    courseId: "cs101",
-    topicId: "arrays",
-    syllabusObjectives: ["Analyze array indexing"],
-    examConstraints: "Closed-book exam; no calculators",
+      "Walk me through gradient accumulation in src/app.ts, then quiz me.",
+    projectContext: {
+      projectName: "mini-torch",
+      projectRoot: fixture.projectRoot,
+      repoSummary: "Minimal training loop and autograd implementation",
+      focusQuestion: "How does loss scaling interact with gradient accumulation?",
+      keyFiles: [
+        {
+          path: "src/app.ts",
+          role: "training entry point",
+          lines: "1-20",
+          excerpt: "export const line1 = \"demo\";",
+        },
+      ],
+      architectureNotes: "Single-process TypeScript prototype",
+      relatedConcepts: ["gradient accumulation", "loss scaling"],
+    },
     materialRefs: [
       {
-        path: fixture.slidesPath,
-        label: "Lecture 3 slides",
-        pages: "3-5",
-        kind: "slides",
+        path: fixture.externalRefFile,
+        label: "Design notes",
+        kind: "notes",
       },
     ],
     language: { explanationLanguage: "de", terminologyLanguage: "en" },
@@ -395,10 +211,11 @@ export function defaultManifest(
 ): PluginManifest {
   return {
     apiVersion: 1,
-    id: "t3-curriculum-bridge",
-    name: "T3 Curriculum Bridge",
-    version: "0.1.0",
-    minAppVersion: "0.8.0",
+    id: "t3-code-bridge",
+    name: "T3 Code Bridge",
+    version: "0.2.0",
+    minAppVersion: "0.9.0",
+    icon: "terminal",
     description: "Test manifest",
     author: "t3-learnharness",
     main: "main.js",

@@ -1,9 +1,18 @@
 import type {
   PluginAction,
+  PluginActionContext,
   PluginActionPlacement,
   PluginCleanup,
+  PluginCodeHighlightRange,
   PluginFrontendContext,
+  PluginPageWindowRegistration,
+  PluginSelection,
+  PluginSidePanelContext,
+  PluginSidePanelRegistration,
+  PluginTranscriptEntryActionRegistration,
   PluginView,
+  PluginWidgetHandle,
+  PluginSettingsSchema,
 } from "./plugin-types.js";
 
 /* -------------------------------------------------------------------------- */
@@ -51,10 +60,6 @@ interface UiSessionRequest {
   title: string;
   goal: string;
   openingPrompt: string;
-  courseId?: string;
-  topicId?: string;
-  syllabusObjectives?: string[];
-  examConstraints?: string;
   materialRefs?: UiMaterialRef[];
   projectContext?: UiProjectContext;
   graphPropositions?: Array<{ id: string; name: string; statement: string }>;
@@ -73,72 +78,31 @@ interface UiOutcome {
   recommendedNext?: string;
 }
 
+interface UiSavedNote {
+  id: string;
+  savedAt: string;
+  source: "selection" | "entry";
+  markdown: string;
+  messageId?: string;
+  entryId?: string;
+}
+
 interface UiSessionLink {
   chatId: string;
   requestId?: string;
   sourceType: string;
   mode: string;
   title: string;
-  courseId?: string;
-  topicId?: string;
   projectName?: string;
   projectRoot?: string;
   linkedAt: string;
   lastSyncedAt?: string;
   outcomes?: UiOutcome[];
-}
-
-interface UiDeadline {
-  id: string;
-  title: string;
-  date: string;
-  kind?: string;
-  notes?: string;
-  courseId?: string;
-  courseTitle?: string;
-  courseCode?: string;
-  daysUntil?: number;
-}
-
-interface UiTopicSummary {
-  id: string;
-  title: string;
-  status: string;
-  targetDepth?: string;
-  prerequisites?: string[];
-  objectives?: string[];
-  examWeight?: number;
-  estimatedMinutes?: number;
-}
-
-interface UiSyllabusStats {
-  total: number;
-  mastered: number;
-  in_progress: number;
-  needs_practice: number;
-  not_started: number;
-}
-
-interface UiCourseSummary {
-  id: string;
-  code?: string;
-  title: string;
-  term?: string;
-  language?: UiLanguagePolicy;
-  examStyle?: string;
-  materialRoots?: string[];
-  deadlines?: UiDeadline[];
-  notes?: string;
-  upcomingDeadlines?: UiDeadline[];
-  stats: UiSyllabusStats;
-  progress?: { mastered: number; total: number };
-  recommendedNextTopics?: UiTopicSummary[];
-  recentSessions?: UiSessionLink[];
+  savedNotes?: UiSavedNote[];
 }
 
 interface StatusResult {
   config: {
-    vaultDir: string;
     bridgeDir: string;
     learnHarnessDataDir: string;
     learnHarnessExePath: string;
@@ -147,10 +111,8 @@ interface StatusResult {
   };
   configFilePath: string;
   pendingCount: number;
-  courseCount: number;
   linkedSessionCount: number;
   bridgeDirExists: boolean;
-  vaultDirExists: boolean;
 }
 
 interface QueueListResult {
@@ -158,11 +120,20 @@ interface QueueListResult {
   recent: UiSessionRequest[];
 }
 
-interface CoursesListResult {
+interface SessionsListResult {
   generatedAt?: string;
-  courses: UiCourseSummary[];
-  upcomingDeadlines: UiDeadline[];
+  linkedChatIds?: string[];
   recentSessions: UiSessionLink[];
+}
+
+interface SessionBriefResult {
+  linked: boolean;
+  chatId: string;
+  link: UiSessionLink | null;
+  request: UiSessionRequest | null;
+  pendingCount: number;
+  languagePolicy: UiLanguagePolicy;
+  recentOutcomes: Array<UiOutcome & { chatId?: string; sessionTitle?: string }>;
 }
 
 interface CardState {
@@ -180,7 +151,7 @@ interface ActiveView {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Small DOM helpers                                                          */
+/* Small DOM and formatting helpers                                           */
 /* -------------------------------------------------------------------------- */
 
 function createElement<K extends keyof HTMLElementTagNameMap>(
@@ -204,8 +175,6 @@ function errorMessage(error: unknown): string {
 
 function sourceLabel(sourceType: string): string {
   switch (sourceType) {
-    case "curriculum":
-      return "Curriculum";
     case "codebase":
       return "Codebase";
     case "adhoc":
@@ -220,9 +189,7 @@ function modeLabel(mode: string): string {
 }
 
 function capitalize(value: string): string {
-  return value.length > 0
-    ? `${value[0].toUpperCase()}${value.slice(1)}`
-    : value;
+  return value.length > 0 ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
 }
 
 function formatOrderedTime(value: string | undefined): string {
@@ -266,6 +233,151 @@ function notificationTopic(event: unknown): string {
   return "";
 }
 
+const EXTENSION_LANGUAGES: Record<string, string> = {
+  ts: "typescript",
+  tsx: "tsx",
+  mts: "typescript",
+  cts: "typescript",
+  js: "javascript",
+  jsx: "jsx",
+  mjs: "javascript",
+  cjs: "javascript",
+  py: "python",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin",
+  c: "c",
+  h: "c",
+  cc: "cpp",
+  cpp: "cpp",
+  hpp: "cpp",
+  cs: "csharp",
+  rb: "ruby",
+  php: "php",
+  swift: "swift",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  sql: "sql",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  css: "css",
+  html: "html",
+  xml: "xml",
+  md: "markdown",
+  cuda: "cpp",
+  cu: "cpp",
+};
+
+function inferCodeLanguage(filePath: string): string {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return "";
+  const ext = filePath.slice(dot + 1).toLowerCase();
+  return EXTENSION_LANGUAGES[ext] ?? "";
+}
+
+function applyHighlightRanges(
+  codeEl: HTMLElement,
+  text: string,
+  ranges: readonly PluginCodeHighlightRange[],
+): void {
+  codeEl.replaceChildren();
+  let cursor = 0;
+  for (const range of ranges) {
+    const start = Math.max(cursor, Math.min(range.from, text.length));
+    const end = Math.max(start, Math.min(range.to, text.length));
+    if (start > cursor) {
+      codeEl.append(document.createTextNode(text.slice(cursor, start)));
+    }
+    if (end > start) {
+      const span = createElement("span", "t3cb-hl-token", text.slice(start, end));
+      span.style.setProperty("--t3cb-hl-light", range.light);
+      span.style.setProperty("--t3cb-hl-dark", range.dark);
+      codeEl.append(span);
+    }
+    cursor = end;
+  }
+  if (cursor < text.length) {
+    codeEl.append(document.createTextNode(text.slice(cursor)));
+  }
+}
+
+function renderCodeExcerpt(
+  ctx: PluginFrontendContext,
+  excerpt: string,
+  filePath: string,
+  signal: AbortSignal,
+): HTMLElement {
+  const pre = createElement("pre", "t3cb-code-excerpt");
+  const code = createElement("code", "t3cb-code-excerpt-inner", excerpt);
+  pre.append(code);
+
+  const language = inferCodeLanguage(filePath);
+  if (
+    language &&
+    typeof ctx.ui?.highlightCode === "function" &&
+    !signal.aborted
+  ) {
+    void ctx.ui
+      .highlightCode({ text: excerpt, language }, { signal })
+      .then((result) => {
+        if (signal.aborted || result.status !== "highlighted") return;
+        applyHighlightRanges(code, excerpt, result.ranges);
+      })
+      .catch(() => {
+        // Keep plain monospace fallback on highlight failure or abort.
+      });
+  }
+  return pre;
+}
+
+function renderSessionLinks(
+  ctx: PluginFrontendContext,
+  links: UiSessionLink[],
+): HTMLElement {
+  const wrap = createElement("div", "t3cb-session-links");
+  for (const link of links) {
+    if (!link || typeof link.chatId !== "string" || !link.chatId) continue;
+    const button = createElement("button", "t3cb-session-link");
+    button.type = "button";
+    const title = createElement(
+      "span",
+      "t3cb-session-link-title",
+      link.title || "Untitled session",
+    );
+    const outcomeCount = Array.isArray(link.outcomes) ? link.outcomes.length : 0;
+    const noteCount = Array.isArray(link.savedNotes)
+      ? link.savedNotes.length
+      : 0;
+    const metaParts = [
+      modeLabel(link.mode),
+      link.projectName ?? sourceLabel(link.sourceType),
+      `${outcomeCount} outcome${outcomeCount === 1 ? "" : "s"}`,
+      ...(noteCount > 0
+        ? [`${noteCount} note${noteCount === 1 ? "" : "s"}`]
+        : []),
+    ];
+    const meta = createElement(
+      "span",
+      "t3cb-session-link-meta",
+      metaParts.join(" · "),
+    );
+    button.append(title, meta);
+    button.addEventListener("click", () => {
+      try {
+        ctx.app.openSession(link.chatId);
+      } catch {
+        // Navigation failures are host-reported.
+      }
+    });
+    wrap.append(button);
+  }
+  return wrap;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Launchpad view                                                             */
 /* -------------------------------------------------------------------------- */
@@ -275,6 +387,7 @@ function mountLaunchpad(
   container: HTMLElement,
   signal: AbortSignal,
   activeViews: Set<ActiveView>,
+  onSessionsSynced: (chatIds: string[]) => void,
 ): PluginCleanup {
   container.replaceChildren();
   const root = createElement("div", "t3cb-root");
@@ -289,11 +402,7 @@ function mountLaunchpad(
   let loadError: string | null = null;
   let status: StatusResult | null = null;
   let queueData: QueueListResult = { pending: [], recent: [] };
-  let coursesData: CoursesListResult = {
-    courses: [],
-    upcomingDeadlines: [],
-    recentSessions: [],
-  };
+  let sessionsData: SessionsListResult = { recentSessions: [] };
 
   function isAlive(): boolean {
     return !disposed && !signal.aborted;
@@ -323,10 +432,10 @@ function mountLaunchpad(
     if (!isAlive()) return;
     const sequence = ++loadSequence;
     try {
-      const [nextStatus, nextQueue, nextCourses] = await Promise.all([
+      const [nextStatus, nextQueue, nextSessions] = await Promise.all([
         ctx.call<StatusResult>("status"),
         ctx.call<QueueListResult>("queue.list"),
-        ctx.call<CoursesListResult>("courses.list"),
+        ctx.call<SessionsListResult>("sessions.list"),
       ]);
       if (!isAlive() || sequence !== loadSequence) return;
       status = nextStatus;
@@ -334,17 +443,17 @@ function mountLaunchpad(
         pending: Array.isArray(nextQueue?.pending) ? nextQueue.pending : [],
         recent: Array.isArray(nextQueue?.recent) ? nextQueue.recent : [],
       };
-      coursesData = {
-        courses: Array.isArray(nextCourses?.courses)
-          ? nextCourses.courses
+      sessionsData = {
+        linkedChatIds: Array.isArray(nextSessions?.linkedChatIds)
+          ? nextSessions.linkedChatIds
           : [],
-        upcomingDeadlines: Array.isArray(nextCourses?.upcomingDeadlines)
-          ? nextCourses.upcomingDeadlines
-          : [],
-        recentSessions: Array.isArray(nextCourses?.recentSessions)
-          ? nextCourses.recentSessions
+        recentSessions: Array.isArray(nextSessions?.recentSessions)
+          ? nextSessions.recentSessions
           : [],
       };
+      if (sessionsData.linkedChatIds) {
+        onSessionsSynced(sessionsData.linkedChatIds);
+      }
       loadError = null;
     } catch (error) {
       if (!isAlive() || sequence !== loadSequence) return;
@@ -367,7 +476,7 @@ function mountLaunchpad(
       state.error =
         "The opening prompt is empty. Write a prompt or use Copy Prompt after adding one.";
       state.startFailed = true;
-      render();
+      render(true);
       return;
     }
 
@@ -403,12 +512,9 @@ function mountLaunchpad(
         );
       }
       const data: unknown = await response.json();
-      const id =
-        isRecord(data) && typeof data.id === "string" ? data.id : "";
+      const id = isRecord(data) && typeof data.id === "string" ? data.id : "";
       if (!/^[A-Za-z0-9_-]+$/.test(id)) {
-        throw new Error(
-          "POST /api/chats returned an invalid session id",
-        );
+        throw new Error("POST /api/chats returned an invalid session id");
       }
       createdChatId = id;
       window.sessionStorage.setItem(
@@ -487,43 +593,6 @@ function mountLaunchpad(
     return createElement("span", `t3cb-badge ${className}`, text);
   }
 
-  function renderSessionLinks(links: UiSessionLink[]): HTMLElement {
-    const wrap = createElement("div", "t3cb-session-links");
-    for (const link of links) {
-      if (!link || typeof link.chatId !== "string" || !link.chatId) continue;
-      const button = createElement("button", "t3cb-session-link");
-      button.type = "button";
-      const title = createElement(
-        "span",
-        "t3cb-session-link-title",
-        link.title || "Untitled session",
-      );
-      const outcomeCount = Array.isArray(link.outcomes)
-        ? link.outcomes.length
-        : 0;
-      const metaParts = [
-        modeLabel(link.mode),
-        link.courseId ?? link.projectName ?? sourceLabel(link.sourceType),
-        `${outcomeCount} outcome${outcomeCount === 1 ? "" : "s"}`,
-      ];
-      const meta = createElement(
-        "span",
-        "t3cb-session-link-meta",
-        metaParts.join(" · "),
-      );
-      button.append(title, meta);
-      button.addEventListener("click", () => {
-        try {
-          ctx.app.openSession(link.chatId);
-        } catch {
-          // Navigation failures are host-reported.
-        }
-      });
-      wrap.append(button);
-    }
-    return wrap;
-  }
-
   function renderRequestCard(request: UiSessionRequest): HTMLElement {
     const state = cardStates.get(request.id) ?? {};
     cardStates.set(request.id, state);
@@ -560,15 +629,12 @@ function mountLaunchpad(
       request.language?.explanationLanguage ??
       status?.config.defaultExplanationLanguage ??
       "auto";
-    badges.append(
-      makeBadge(`Language: ${language}`, "t3cb-badge-neutral"),
-    );
-    const tag = request.courseId
-      ? request.topicId
-        ? `${request.courseId} / ${request.topicId}`
-        : request.courseId
-      : request.projectContext?.projectName;
-    if (tag) badges.append(makeBadge(tag, "t3cb-badge-tag"));
+    badges.append(makeBadge(`Language: ${language}`, "t3cb-badge-neutral"));
+    if (request.projectContext?.projectName) {
+      badges.append(
+        makeBadge(request.projectContext.projectName, "t3cb-badge-tag"),
+      );
+    }
     top.append(badges);
 
     if (request.createdAt) {
@@ -589,33 +655,20 @@ function mountLaunchpad(
       card.append(createElement("p", "t3cb-goal", request.goal));
     }
 
+    if (request.projectContext?.focusQuestion) {
+      card.append(
+        createElement(
+          "p",
+          "t3cb-meta",
+          `Focus question: ${request.projectContext.focusQuestion}`,
+        ),
+      );
+    }
+
     const materialRefs = request.materialRefs ?? [];
     const keyFiles = request.projectContext?.keyFiles ?? [];
     if (materialRefs.length > 0 || keyFiles.length > 0) {
       const refsBox = createElement("div", "t3cb-refs");
-      if (materialRefs.length > 0) {
-        refsBox.append(createElement("div", "t3cb-refs-label", "Materials"));
-        const list = createElement("ul", "t3cb-ref-list");
-        for (const ref of materialRefs) {
-          const item = createElement("li", "t3cb-ref-item");
-          item.append(createElement("code", "t3cb-path", ref.path));
-          const extras = [
-            ref.label,
-            ref.pages ? `pp. ${ref.pages}` : undefined,
-            ref.section,
-            ref.kind,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          if (extras) {
-            item.append(
-              createElement("span", "t3cb-ref-meta", ` ${extras}`),
-            );
-          }
-          list.append(item);
-        }
-        refsBox.append(list);
-      }
       if (keyFiles.length > 0) {
         refsBox.append(createElement("div", "t3cb-refs-label", "Key files"));
         const list = createElement("ul", "t3cb-ref-list");
@@ -629,9 +682,35 @@ function mountLaunchpad(
             .filter(Boolean)
             .join(" · ");
           if (extras) {
+            item.append(createElement("span", "t3cb-ref-meta", ` ${extras}`));
+          }
+          if (keyFile.excerpt && keyFile.excerpt.trim().length > 0) {
             item.append(
-              createElement("span", "t3cb-ref-meta", ` ${extras}`),
+              renderCodeExcerpt(ctx, keyFile.excerpt, keyFile.path, signal),
             );
+          }
+          list.append(item);
+        }
+        refsBox.append(list);
+      }
+      if (materialRefs.length > 0) {
+        refsBox.append(
+          createElement("div", "t3cb-refs-label", "Reference files"),
+        );
+        const list = createElement("ul", "t3cb-ref-list");
+        for (const ref of materialRefs) {
+          const item = createElement("li", "t3cb-ref-item");
+          item.append(createElement("code", "t3cb-path", ref.path));
+          const extras = [
+            ref.label,
+            ref.pages ? `pp. ${ref.pages}` : undefined,
+            ref.section,
+            ref.kind,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          if (extras) {
+            item.append(createElement("span", "t3cb-ref-meta", ` ${extras}`));
           }
           list.append(item);
         }
@@ -640,23 +719,17 @@ function mountLaunchpad(
       card.append(refsBox);
     }
 
-    if (request.projectContext?.focusQuestion) {
-      card.append(
-        createElement(
-          "p",
-          "t3cb-meta",
-          `Focus question: ${request.projectContext.focusQuestion}`,
-        ),
-      );
-    }
-
     const details = createElement("details", "t3cb-prompt");
     details.open = Boolean(state.promptOpen);
     details.addEventListener("toggle", () => {
       state.promptOpen = details.open;
     });
     details.append(
-      createElement("summary", "t3cb-prompt-summary", "Opening prompt (editable)"),
+      createElement(
+        "summary",
+        "t3cb-prompt-summary",
+        "Opening prompt (editable)",
+      ),
     );
     const textarea = createElement("textarea", "t3cb-textarea");
     textarea.rows = 6;
@@ -741,15 +814,13 @@ function mountLaunchpad(
       createElement(
         "p",
         "t3cb-subtitle",
-        "Curriculum & codebase briefs from T3 Code",
+        "Codebase briefs and focused sessions from T3 Code",
       ),
     );
     header.append(titleWrap);
 
     const pills = createElement("div", "t3cb-header-pills");
-    const pendingCount = status
-      ? Math.max(queueData.pending.length, 0)
-      : queueData.pending.length;
+    const pendingCount = Math.max(queueData.pending.length, 0);
     pills.append(
       createElement(
         "span",
@@ -758,15 +829,15 @@ function mountLaunchpad(
       ),
     );
     if (status) {
-      const vaultPill = createElement(
+      const bridgePill = createElement(
         "span",
-        `t3cb-pill ${status.vaultDirExists ? "t3cb-pill-ok" : "t3cb-pill-warn"}`,
-        status.vaultDirExists
-          ? `Vault ready · ${status.config.vaultDir}`
-          : `Vault missing · ${status.config.vaultDir}`,
+        `t3cb-pill ${status.bridgeDirExists ? "t3cb-pill-ok" : "t3cb-pill-warn"}`,
+        status.bridgeDirExists
+          ? `Bridge ready · ${status.linkedSessionCount} linked`
+          : `Bridge dir missing`,
       );
-      vaultPill.title = status.config.vaultDir;
-      pills.append(vaultPill);
+      bridgePill.title = status.config.bridgeDir;
+      pills.append(bridgePill);
     }
     const refreshButton = createElement(
       "button",
@@ -782,145 +853,29 @@ function mountLaunchpad(
     return header;
   }
 
-  function renderCoursesSection(): HTMLElement {
+  function renderLinkedSessionsSection(): HTMLElement {
     const section = createElement("section", "t3cb-section");
     const heading = createElement("div", "t3cb-section-header");
+    const recentSessions = sessionsData.recentSessions ?? [];
     heading.append(
-      createElement("h2", "t3cb-section-title", "Courses & linked sessions"),
+      createElement(
+        "h2",
+        "t3cb-section-title",
+        `Linked sessions (${recentSessions.length})`,
+      ),
     );
     section.append(heading);
 
-    if (coursesData.courses.length === 0) {
-      const message = status?.vaultDirExists
-        ? "No courses found in this vault yet."
-        : `Vault directory not found: ${status?.config.vaultDir ?? "(not configured)"}`;
-      section.append(createElement("p", "t3cb-empty", message));
-    } else {
-      const grid = createElement("div", "t3cb-course-grid");
-      for (const course of coursesData.courses) {
-        const card = createElement("article", "t3cb-course-card");
-        const titleRow = createElement("div", "t3cb-course-title-row");
-        titleRow.append(
-          createElement(
-            "h3",
-            "t3cb-course-title",
-            `${course.code ? `${course.code} — ` : ""}${course.title}`,
-          ),
-          createElement(
-            "span",
-            "t3cb-progress-text",
-            `${course.stats.mastered} / ${course.stats.total} mastered`,
-          ),
-        );
-        card.append(titleRow);
-
-        const metaParts = [
-          course.id,
-          course.term,
-          course.language?.explanationLanguage
-            ? `lang: ${course.language.explanationLanguage}`
-            : undefined,
-        ].filter(Boolean);
-        card.append(createElement("p", "t3cb-course-meta", metaParts.join(" · ")));
-
-        const percent =
-          course.stats.total > 0
-            ? Math.max(
-                0,
-                Math.min(
-                  100,
-                  Math.round((course.stats.mastered / course.stats.total) * 100),
-                ),
-              )
-            : 0;
-        const barWrap = createElement("div", "t3cb-progress");
-        const barFill = createElement("div", "t3cb-progress-fill");
-        barFill.style.width = `${percent}%`;
-        barWrap.append(barFill);
-        card.append(barWrap);
-        card.append(
-          createElement(
-            "p",
-            "t3cb-course-stats",
-            `mastered ${course.stats.mastered} · in progress ${course.stats.in_progress} · needs practice ${course.stats.needs_practice} · not started ${course.stats.not_started}`,
-          ),
-        );
-
-        const deadlineBox = createElement("div", "t3cb-subsection");
-        deadlineBox.append(
-          createElement("h4", "t3cb-subheading", "Upcoming deadlines"),
-        );
-        const upcoming = course.upcomingDeadlines ?? [];
-        if (upcoming.length === 0) {
-          deadlineBox.append(
-            createElement("p", "t3cb-muted", "No upcoming deadlines."),
-          );
-        } else {
-          const list = createElement("ul", "t3cb-deadline-list");
-          for (const deadline of upcoming) {
-            const item = createElement("li", "t3cb-deadline");
-            const when =
-              typeof deadline.daysUntil === "number"
-                ? `${deadline.date} (${deadline.daysUntil}d)`
-                : deadline.date;
-            item.textContent = `${deadline.title} — ${when}${deadline.kind ? ` · ${deadline.kind}` : ""}`;
-            list.append(item);
-          }
-          deadlineBox.append(list);
-        }
-        card.append(deadlineBox);
-
-        if (
-          course.recommendedNextTopics &&
-          course.recommendedNextTopics.length > 0
-        ) {
-          const nextBox = createElement("div", "t3cb-subsection");
-          nextBox.append(
-            createElement("h4", "t3cb-subheading", "Recommended next"),
-          );
-          const list = createElement("ul", "t3cb-next-list");
-          for (const topic of course.recommendedNextTopics.slice(0, 3)) {
-            list.append(
-              createElement(
-                "li",
-                "t3cb-next-topic",
-                `${topic.title} (${topic.status})`,
-              ),
-            );
-          }
-          nextBox.append(list);
-          card.append(nextBox);
-        }
-
-        if (course.recentSessions && course.recentSessions.length > 0) {
-          const sessionsBox = createElement("div", "t3cb-subsection");
-          sessionsBox.append(
-            createElement("h4", "t3cb-subheading", "Linked sessions"),
-          );
-          sessionsBox.append(renderSessionLinks(course.recentSessions));
-          card.append(sessionsBox);
-        }
-
-        grid.append(card);
-      }
-      section.append(grid);
-    }
-
-    const globalSessions = coursesData.recentSessions ?? [];
-    if (globalSessions.length > 0) {
-      const recentBox = createElement(
-        "div",
-        "t3cb-subsection t3cb-global-sessions",
-      );
-      recentBox.append(
+    if (recentSessions.length === 0) {
+      section.append(
         createElement(
-          "h3",
-          "t3cb-subheading",
-          `Recent linked sessions (${globalSessions.length})`,
+          "p",
+          "t3cb-empty",
+          "No linked sessions yet. Start a session from T3 Code to link its codebase brief, outcomes, and saved takeaways.",
         ),
       );
-      recentBox.append(renderSessionLinks(globalSessions));
-      section.append(recentBox);
+    } else {
+      section.append(renderSessionLinks(ctx, recentSessions));
     }
     return section;
   }
@@ -944,15 +899,6 @@ function mountLaunchpad(
       banner.setAttribute("role", "alert");
       root.append(banner);
     }
-    if (status && !status.vaultDirExists) {
-      root.append(
-        createElement(
-          "div",
-          "t3cb-banner t3cb-banner-warn",
-          `The configured vault directory does not exist yet: ${status.config.vaultDir}. Update it in the plugin settings.`,
-        ),
-      );
-    }
 
     const pendingSection = createElement("section", "t3cb-section");
     const pendingHeader = createElement("div", "t3cb-section-header");
@@ -972,7 +918,7 @@ function mountLaunchpad(
         createElement(
           "p",
           "t3cb-empty",
-          "No pending session requests. Create a curriculum or codebase brief from T3 Code to see it here.",
+          "No pending session requests. Ask T3 Code to open a LearnHarness study session for your current project to see it here.",
         ),
       );
     } else {
@@ -1012,10 +958,7 @@ function mountLaunchpad(
           ),
         );
         item.append(info);
-        if (
-          request.chatId &&
-          /^[A-Za-z0-9_-]+$/.test(request.chatId)
-        ) {
+        if (request.chatId && /^[A-Za-z0-9_-]+$/.test(request.chatId)) {
           const openButton = createElement(
             "button",
             "t3cb-btn t3cb-btn-ghost",
@@ -1037,7 +980,7 @@ function mountLaunchpad(
       root.append(recentSection);
     }
 
-    root.append(renderCoursesSection());
+    root.append(renderLinkedSessionsSection());
   }
 
   const viewEntry: ActiveView = { refresh };
@@ -1059,7 +1002,419 @@ function mountLaunchpad(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Settings page                                                              */
+/* T3 Brief companion (dockable floating window / right-panel tab)            */
+/* -------------------------------------------------------------------------- */
+
+function mountBriefCompanion(
+  ctx: PluginFrontendContext,
+  container: HTMLElement,
+  panelCtx: PluginSidePanelContext,
+  activeViews: Set<ActiveView>,
+): PluginCleanup {
+  container.replaceChildren();
+  const root = createElement("div", "t3cb-panel");
+  container.append(root);
+
+  const signal = panelCtx.signal;
+  let disposed = false;
+  let loadSequence = 0;
+  let loading = true;
+  let loadError: string | null = null;
+  let briefData: SessionBriefResult | null = null;
+  let statusNotice: string | null = null;
+
+  function isAlive(): boolean {
+    return !disposed && !signal.aborted;
+  }
+
+  async function refresh(): Promise<void> {
+    if (!isAlive()) return;
+    const sequence = ++loadSequence;
+    if (panelCtx.surface !== "session") {
+      try {
+        const nextStatus = await ctx.call<StatusResult>("status");
+        if (!isAlive() || sequence !== loadSequence) return;
+        briefData = {
+          linked: false,
+          chatId: "",
+          link: null,
+          request: null,
+          pendingCount: nextStatus?.pendingCount ?? 0,
+          languagePolicy: {
+            explanationLanguage:
+              nextStatus?.config.defaultExplanationLanguage ?? "auto",
+            terminologyLanguage: "en",
+          },
+          recentOutcomes: [],
+        };
+        loadError = null;
+      } catch (error) {
+        if (!isAlive() || sequence !== loadSequence) return;
+        loadError = errorMessage(error);
+      } finally {
+        if (isAlive() && sequence === loadSequence) {
+          loading = false;
+          render();
+        }
+      }
+      return;
+    }
+
+    try {
+      const nextBrief = await ctx.call<SessionBriefResult>("session.brief", {
+        chatId: panelCtx.sessionId,
+      });
+      if (!isAlive() || sequence !== loadSequence) return;
+      briefData = nextBrief;
+      loadError = null;
+    } catch (error) {
+      if (!isAlive() || sequence !== loadSequence) return;
+      loadError = errorMessage(error);
+    } finally {
+      if (isAlive() && sequence === loadSequence) {
+        loading = false;
+        render();
+      }
+    }
+  }
+
+  async function handleDeleteNote(noteId: string): Promise<void> {
+    if (panelCtx.surface !== "session" || !isAlive()) return;
+    try {
+      await ctx.call("session.deleteNote", {
+        chatId: panelCtx.sessionId,
+        noteId,
+      });
+      if (!isAlive()) return;
+      statusNotice = "Takeaway removed.";
+      await refresh();
+    } catch (error) {
+      if (!isAlive()) return;
+      loadError = `Could not remove takeaway: ${errorMessage(error)}`;
+      render();
+    }
+  }
+
+  function render(): void {
+    if (!isAlive()) return;
+    root.replaceChildren();
+
+    const header = createElement("div", "t3cb-panel-header");
+    header.append(createElement("h2", "t3cb-panel-title", "T3 Code Brief"));
+    const openLaunchpadBtn = createElement(
+      "button",
+      "t3cb-btn t3cb-btn-ghost",
+      "T3 Study",
+    );
+    openLaunchpadBtn.type = "button";
+    openLaunchpadBtn.addEventListener("click", () => {
+      try {
+        ctx.app.openView("launchpad");
+      } catch {
+        // Host-reported navigation failure.
+      }
+    });
+    header.append(openLaunchpadBtn);
+    root.append(header);
+
+    if (loadError) {
+      const banner = createElement(
+        "div",
+        "t3cb-banner t3cb-banner-error",
+        loadError,
+      );
+      banner.setAttribute("role", "alert");
+      root.append(banner);
+    }
+    if (statusNotice) {
+      root.append(
+        createElement("div", "t3cb-banner t3cb-banner-ok", statusNotice),
+      );
+    }
+
+    if (loading && !briefData) {
+      root.append(createElement("p", "t3cb-empty", "Loading session brief…"));
+      return;
+    }
+
+    if (briefData && briefData.pendingCount > 0) {
+      const pendingBar = createElement("div", "t3cb-pending-bar");
+      pendingBar.append(
+        createElement(
+          "span",
+          "t3cb-pending-bar-text",
+          `${briefData.pendingCount} pending brief${briefData.pendingCount === 1 ? "" : "s"} queued from T3 Code`,
+        ),
+      );
+      const viewBtn = createElement(
+        "button",
+        "t3cb-btn t3cb-btn-secondary",
+        "View queue",
+      );
+      viewBtn.type = "button";
+      viewBtn.addEventListener("click", () => {
+        try {
+          ctx.app.openView("launchpad");
+        } catch {
+          // Ignore host navigation failures.
+        }
+      });
+      pendingBar.append(viewBtn);
+      root.append(pendingBar);
+    }
+
+    if (!briefData || !briefData.linked) {
+      root.append(
+        createElement(
+          "p",
+          "t3cb-empty",
+          "This session is not linked to a T3 Code brief. Queue a codebase or ad-hoc study session from T3 Code to view its context and save takeaways here.",
+        ),
+      );
+      return;
+    }
+
+    const request = briefData.request;
+    const link = briefData.link;
+    const project = request?.projectContext;
+
+    const overview = createElement("section", "t3cb-panel-section");
+    overview.append(
+      createElement(
+        "h3",
+        "t3cb-panel-heading",
+        request?.title ?? link?.title ?? "Linked T3 Session",
+      ),
+    );
+    const badgeRow = createElement("div", "t3cb-badges");
+    badgeRow.append(
+      createElement(
+        "span",
+        "t3cb-badge t3cb-badge-source",
+        sourceLabel(request?.sourceType ?? link?.sourceType ?? "adhoc"),
+      ),
+      createElement(
+        "span",
+        "t3cb-badge t3cb-badge-mode",
+        modeLabel(request?.mode ?? link?.mode ?? "teach"),
+      ),
+    );
+    if (project?.projectName ?? link?.projectName) {
+      badgeRow.append(
+        createElement(
+          "span",
+          "t3cb-badge t3cb-badge-tag",
+          (project?.projectName ?? link?.projectName) as string,
+        ),
+      );
+    }
+    if (briefData.languagePolicy?.explanationLanguage) {
+      badgeRow.append(
+        createElement(
+          "span",
+          "t3cb-badge",
+          `Lang: ${briefData.languagePolicy.explanationLanguage} (CS: en)`,
+        ),
+      );
+    }
+    overview.append(badgeRow);
+
+    if (request?.goal) {
+      overview.append(createElement("p", "t3cb-goal", request.goal));
+    }
+    if (project?.focusQuestion) {
+      overview.append(
+        createElement(
+          "p",
+          "t3cb-meta",
+          `Focus: ${project.focusQuestion}`,
+        ),
+      );
+    }
+    if (project?.repoSummary) {
+      overview.append(createElement("p", "t3cb-meta", project.repoSummary));
+    }
+    if (project?.projectRoot ?? link?.projectRoot) {
+      const rootRow = createElement("div", "t3cb-panel-root-row");
+      rootRow.append(
+        createElement("span", "t3cb-muted", "Root: "),
+        createElement(
+          "code",
+          "t3cb-path",
+          (project?.projectRoot ?? link?.projectRoot) as string,
+        ),
+      );
+      overview.append(rootRow);
+    }
+    root.append(overview);
+
+    const keyFiles = project?.keyFiles ?? [];
+    if (keyFiles.length > 0) {
+      const filesSection = createElement("section", "t3cb-panel-section");
+      filesSection.append(
+        createElement(
+          "h4",
+          "t3cb-subheading",
+          `Key files (${keyFiles.length})`,
+        ),
+      );
+      const list = createElement("ul", "t3cb-ref-list");
+      for (const file of keyFiles) {
+        const item = createElement("li", "t3cb-ref-item");
+        item.append(createElement("code", "t3cb-path", file.path));
+        const meta = [file.role, file.lines ? `lines ${file.lines}` : undefined]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) item.append(createElement("span", "t3cb-ref-meta", ` ${meta}`));
+        if (file.excerpt && file.excerpt.trim().length > 0) {
+          item.append(renderCodeExcerpt(ctx, file.excerpt, file.path, signal));
+        }
+        list.append(item);
+      }
+      filesSection.append(list);
+      root.append(filesSection);
+    }
+
+    if (
+      project &&
+      (project.architectureNotes || (project.relatedConcepts?.length ?? 0) > 0)
+    ) {
+      const notesSection = createElement("section", "t3cb-panel-section");
+      notesSection.append(createElement("h4", "t3cb-subheading", "Context"));
+      if (project.architectureNotes) {
+        notesSection.append(
+          createElement("p", "t3cb-meta", project.architectureNotes),
+        );
+      }
+      if (project.relatedConcepts && project.relatedConcepts.length > 0) {
+        const conceptRow = createElement("div", "t3cb-badges");
+        for (const concept of project.relatedConcepts) {
+          conceptRow.append(createElement("span", "t3cb-badge", concept));
+        }
+        notesSection.append(conceptRow);
+      }
+      root.append(notesSection);
+    }
+
+    const materialRefs = request?.materialRefs ?? [];
+    if (materialRefs.length > 0) {
+      const refsSection = createElement("section", "t3cb-panel-section");
+      refsSection.append(
+        createElement(
+          "h4",
+          "t3cb-subheading",
+          `Reference files (${materialRefs.length})`,
+        ),
+      );
+      const list = createElement("ul", "t3cb-ref-list");
+      for (const ref of materialRefs) {
+        const item = createElement("li", "t3cb-ref-item");
+        item.append(createElement("code", "t3cb-path", ref.path));
+        const meta = [
+          ref.label,
+          ref.pages ? `pp. ${ref.pages}` : undefined,
+          ref.section,
+          ref.kind,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) item.append(createElement("span", "t3cb-ref-meta", ` ${meta}`));
+        list.append(item);
+      }
+      refsSection.append(list);
+      root.append(refsSection);
+    }
+
+    const savedNotes = link?.savedNotes ?? [];
+    const notesSection = createElement("section", "t3cb-panel-section");
+    notesSection.append(
+      createElement(
+        "h4",
+        "t3cb-subheading",
+        `Saved takeaways for T3 Code (${savedNotes.length})`,
+      ),
+    );
+    if (savedNotes.length === 0) {
+      notesSection.append(
+        createElement(
+          "p",
+          "t3cb-muted",
+          'Select tutor text and choose "Save for T3", or click the bookmark button beside a tutor reply, to capture takeaways for T3 Code.',
+        ),
+      );
+    } else {
+      const notesList = createElement("div", "t3cb-notes-list");
+      for (const note of [...savedNotes].reverse()) {
+        const item = createElement("div", "t3cb-note-card");
+        const noteTop = createElement("div", "t3cb-note-top");
+        noteTop.append(
+          createElement(
+            "span",
+            "t3cb-badge",
+            note.source === "entry" ? "Reply" : "Selection",
+          ),
+          createElement("span", "t3cb-time", formatOrderedTime(note.savedAt)),
+        );
+        const delBtn = createElement("button", "t3cb-btn t3cb-btn-ghost", "Remove");
+        delBtn.type = "button";
+        delBtn.addEventListener("click", () => {
+          void handleDeleteNote(note.id);
+        });
+        noteTop.append(delBtn);
+        item.append(noteTop);
+        item.append(createElement("pre", "t3cb-note-body", note.markdown));
+        notesList.append(item);
+      }
+      notesSection.append(notesList);
+    }
+    root.append(notesSection);
+
+    const outcomes = link?.outcomes ?? [];
+    if (outcomes.length > 0) {
+      const outcomesSection = createElement("section", "t3cb-panel-section");
+      outcomesSection.append(
+        createElement(
+          "h4",
+          "t3cb-subheading",
+          `Recorded outcomes (${outcomes.length})`,
+        ),
+      );
+      const list = createElement("ul", "t3cb-outcome-list");
+      for (const outcome of [...outcomes].reverse()) {
+        const li = createElement("li", "t3cb-outcome-item");
+        li.append(createElement("p", "t3cb-goal", outcome.summary));
+        const meta = [
+          outcome.confidence ? `confidence: ${outcome.confidence}` : undefined,
+          outcome.recommendedNext ? `next: ${outcome.recommendedNext}` : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) li.append(createElement("p", "t3cb-muted", meta));
+        list.append(li);
+      }
+      outcomesSection.append(list);
+      root.append(outcomesSection);
+    }
+  }
+
+  const viewEntry: ActiveView = { refresh };
+  activeViews.add(viewEntry);
+
+  function cleanup(): void {
+    if (disposed) return;
+    disposed = true;
+    signal.removeEventListener("abort", cleanup);
+    activeViews.delete(viewEntry);
+    container.replaceChildren();
+  }
+
+  signal.addEventListener("abort", cleanup, { once: true });
+  void refresh();
+  return cleanup;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Settings page (uses LearnHarness 0.9.0 native settings rows when present)  */
 /* -------------------------------------------------------------------------- */
 
 function mountSettings(
@@ -1076,13 +1431,38 @@ function mountSettings(
   let saving = false;
   let loadError: string | null = null;
   let status: StatusResult | null = null;
-  let vaultValue = "";
   let languageValue = "auto";
   let fieldsInitialized = false;
   let message: { kind: "ok" | "error"; text: string } | null = null;
+  let nativeRowsHandle: PluginWidgetHandle<PluginSettingsSchema> | null = null;
 
   function isAlive(): boolean {
     return !disposed && !signal.aborted;
+  }
+
+  function buildNativeSchema(): PluginSettingsSchema {
+    return {
+      rows: [
+        {
+          key: "defaultExplanationLanguage",
+          type: "text",
+          label: "Default explanation language",
+          description:
+            "Used when a session request does not specify an explanation language (e.g. auto, en, hr, de). All CS and technical terminology always stays in English.",
+          value: languageValue,
+          disabled: saving,
+          validate(value) {
+            return value.trim().length === 0
+              ? 'Enter a language code or "auto".'
+              : undefined;
+          },
+          async onChange(nextValue) {
+            languageValue = nextValue.trim() || "auto";
+            await save();
+          },
+        },
+      ],
+    };
   }
 
   async function load(): Promise<void> {
@@ -1091,7 +1471,6 @@ function mountSettings(
       if (!isAlive()) return;
       status = nextStatus;
       if (!fieldsInitialized) {
-        vaultValue = nextStatus.config.vaultDir;
         languageValue = nextStatus.config.defaultExplanationLanguage;
         fieldsInitialized = true;
       }
@@ -1110,12 +1489,10 @@ function mountSettings(
     render();
     try {
       const updated = await ctx.call<StatusResult>("config.save", {
-        vaultDir: vaultValue.trim(),
         defaultExplanationLanguage: languageValue.trim() || "auto",
       });
       if (!isAlive()) return;
       status = updated;
-      vaultValue = updated.config.vaultDir;
       languageValue = updated.config.defaultExplanationLanguage;
       fieldsInitialized = true;
       message = { kind: "ok", text: "Settings saved." };
@@ -1136,14 +1513,12 @@ function mountSettings(
     if (!status) return;
     const list = createElement("dl", "t3cb-status-list");
     const rows: Array<[string, string]> = [
-      ["Vault directory exists", status.vaultDirExists ? "yes" : "no"],
       [
         "Bridge directory",
         `${status.config.bridgeDir} (${status.bridgeDirExists ? "exists" : "missing"})`,
       ],
       ["Config file", status.configFilePath],
       ["Pending requests", String(status.pendingCount)],
-      ["Courses", String(status.courseCount)],
       ["Linked sessions", String(status.linkedSessionCount)],
       [
         "Terminology language",
@@ -1159,15 +1534,22 @@ function mountSettings(
 
   function render(): void {
     if (!isAlive()) return;
+    if (nativeRowsHandle) {
+      try {
+        nativeRowsHandle.dispose();
+      } catch {
+        // Ignore disposal errors on rerender.
+      }
+      nativeRowsHandle = null;
+    }
+
     root.replaceChildren();
-    root.append(
-      createElement("h2", "t3cb-settings-title", "T3 Curriculum Bridge"),
-    );
+    root.append(createElement("h2", "t3cb-settings-title", "T3 Code Bridge"));
     root.append(
       createElement(
         "p",
         "t3cb-settings-intro",
-        "Connect T3 Code curriculum plans and codebase briefs to LearnHarness sessions.",
+        "Connect T3 Code codebase briefs and focused study sessions to LearnHarness.",
       ),
     );
 
@@ -1190,67 +1572,56 @@ function mountSettings(
       root.append(banner);
     }
 
-    const form = createElement("div", "t3cb-form");
-    const vaultField = createElement("label", "t3cb-field");
-    vaultField.append(
-      createElement("span", "t3cb-field-label", "LearnHarness vault path"),
-    );
-    const vaultInput = createElement("input", "t3cb-input");
-    vaultInput.type = "text";
-    vaultInput.value = vaultValue;
-    vaultInput.placeholder = "/path/to/t3-learnharness/vault";
-    vaultInput.addEventListener("input", () => {
-      vaultValue = vaultInput.value;
-    });
-    vaultField.append(vaultInput);
-    vaultField.append(
-      createElement(
-        "span",
-        "t3cb-field-hint",
-        "Directory containing config.yaml and courses/<course-id>/ (course.yaml, syllabus.yaml, materials-index.json).",
-      ),
-    );
-    form.append(vaultField);
+    if (typeof ctx.ui?.mountSettingsRows === "function") {
+      const rowsHost = createElement("div", "t3cb-native-settings");
+      root.append(rowsHost);
+      nativeRowsHandle = ctx.ui.mountSettingsRows(
+        rowsHost,
+        buildNativeSchema(),
+        { signal },
+      );
+    } else {
+      const form = createElement("div", "t3cb-form");
+      const languageField = createElement("label", "t3cb-field");
+      languageField.append(
+        createElement(
+          "span",
+          "t3cb-field-label",
+          "Default explanation language",
+        ),
+      );
+      const languageInput = createElement("input", "t3cb-input");
+      languageInput.type = "text";
+      languageInput.value = languageValue;
+      languageInput.placeholder = "auto";
+      languageInput.addEventListener("input", () => {
+        languageValue = languageInput.value;
+      });
+      languageField.append(languageInput);
+      languageField.append(
+        createElement(
+          "span",
+          "t3cb-field-hint",
+          "Used when a session request does not specify an explanation language (e.g. auto, en, hr, de). All CS/technical terminology always stays in English.",
+        ),
+      );
+      form.append(languageField);
 
-    const languageField = createElement("label", "t3cb-field");
-    languageField.append(
-      createElement(
-        "span",
-        "t3cb-field-label",
-        "Default explanation language",
-      ),
-    );
-    const languageInput = createElement("input", "t3cb-input");
-    languageInput.type = "text";
-    languageInput.value = languageValue;
-    languageInput.placeholder = "auto";
-    languageInput.addEventListener("input", () => {
-      languageValue = languageInput.value;
-    });
-    languageField.append(languageInput);
-    languageField.append(
-      createElement(
-        "span",
-        "t3cb-field-hint",
-        "Used when a session request does not specify an explanation language (e.g. auto, en, de, sr). All CS/technical terminology always stays in English.",
-      ),
-    );
-    form.append(languageField);
-
-    const actions = createElement("div", "t3cb-form-actions");
-    const saveButton = createElement(
-      "button",
-      "t3cb-btn t3cb-btn-primary",
-      saving ? "Saving…" : "Save settings",
-    );
-    saveButton.type = "button";
-    saveButton.disabled = saving;
-    saveButton.addEventListener("click", () => {
-      void save();
-    });
-    actions.append(saveButton);
-    form.append(actions);
-    root.append(form);
+      const actions = createElement("div", "t3cb-form-actions");
+      const saveButton = createElement(
+        "button",
+        "t3cb-btn t3cb-btn-primary",
+        saving ? "Saving…" : "Save settings",
+      );
+      saveButton.type = "button";
+      saveButton.disabled = saving;
+      saveButton.addEventListener("click", () => {
+        void save();
+      });
+      actions.append(saveButton);
+      form.append(actions);
+      root.append(form);
+    }
 
     const statusSection = createElement("div", "t3cb-settings-status");
     statusSection.append(
@@ -1268,6 +1639,14 @@ function mountSettings(
     if (disposed) return;
     disposed = true;
     signal.removeEventListener("abort", cleanup);
+    if (nativeRowsHandle) {
+      try {
+        nativeRowsHandle.dispose();
+      } catch {
+        // Ignore disposal failures.
+      }
+      nativeRowsHandle = null;
+    }
     container.replaceChildren();
   }
 
@@ -1282,11 +1661,19 @@ function mountSettings(
 /* -------------------------------------------------------------------------- */
 
 const STUDY_ICON =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5"/><path d="M9 7.5h7M9 11h5"/></svg>';
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+
+const BRIEF_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>';
+
+const BOOKMARK_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
 
 export function activate(ctx: PluginFrontendContext): PluginCleanup {
   const cleanups: Array<() => void | Promise<void>> = [];
   const activeViews = new Set<ActiveView>();
+  const linkedChatIds = new Set<string>();
+  let transcriptEntryReg: PluginTranscriptEntryActionRegistration | null = null;
   let disposed = false;
 
   const track = (unregister: unknown): void => {
@@ -1298,16 +1685,19 @@ export function activate(ctx: PluginFrontendContext): PluginCleanup {
   function dispose(): void {
     if (disposed) return;
     disposed = true;
-    cleanups.splice(0).reverse().forEach((cleanup) => {
-      try {
-        const result = cleanup();
-        if (result && typeof (result as Promise<void>).catch === "function") {
-          void (result as Promise<void>).catch(() => {});
+    cleanups
+      .splice(0)
+      .reverse()
+      .forEach((cleanup) => {
+        try {
+          const result = cleanup();
+          if (result && typeof (result as Promise<void>).catch === "function") {
+            void (result as Promise<void>).catch(() => {});
+          }
+        } catch {
+          // Cleanup is best-effort.
         }
-      } catch {
-        // Cleanup is best-effort.
-      }
-    });
+      });
   }
 
   if (ctx.signal) {
@@ -1326,16 +1716,64 @@ export function activate(ctx: PluginFrontendContext): PluginCleanup {
     // Ignore cleanup registration failures.
   }
 
+  const updateLinkedChatIds = (ids: string[]): void => {
+    let changed = ids.length !== linkedChatIds.size;
+    if (!changed) {
+      for (const id of ids) {
+        if (!linkedChatIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    linkedChatIds.clear();
+    for (const id of ids) linkedChatIds.add(id);
+    try {
+      ctx.refreshActions?.();
+    } catch {
+      // Best-effort refresh.
+    }
+    try {
+      transcriptEntryReg?.refresh();
+    } catch {
+      // Best-effort refresh.
+    }
+  };
+
+  const syncLinkedChatIds = async (): Promise<void> => {
+    if (disposed) return;
+    try {
+      const payload = await ctx.call<SessionsListResult>("sessions.list");
+      if (disposed || !payload) return;
+      const ids = Array.isArray(payload.linkedChatIds)
+        ? payload.linkedChatIds
+        : Array.isArray(payload.recentSessions)
+          ? payload.recentSessions.map((item) => item.chatId)
+          : [];
+      updateLinkedChatIds(ids);
+    } catch {
+      // Non-fatal; will retry on next notification or resync.
+    }
+  };
+
+  // 1. Launchpad full view + sidebar action
   const view: PluginView = {
     id: "launchpad",
     name: "T3 Study",
     mount(container, mountSignal) {
-      return mountLaunchpad(ctx, container, mountSignal, activeViews);
+      return mountLaunchpad(
+        ctx,
+        container,
+        mountSignal,
+        activeViews,
+        updateLinkedChatIds,
+      );
     },
   };
   track(ctx.registerView(view));
 
-  const action: PluginAction = {
+  const launchpadAction: PluginAction = {
     id: "open-launchpad",
     name: "T3 Study",
     icon: STUDY_ICON,
@@ -1343,14 +1781,137 @@ export function activate(ctx: PluginFrontendContext): PluginCleanup {
       ctx.app.openView("launchpad");
     },
   };
-  track(ctx.registerAction(action));
+  track(ctx.registerAction(launchpadAction));
 
-  const placement: PluginActionPlacement = {
+  const launchpadPlacement: PluginActionPlacement = {
     id: "open-launchpad-sidebar",
     actionId: "open-launchpad",
     location: "sidebar",
   };
-  track(ctx.placeAction(placement));
+  track(ctx.placeAction(launchpadPlacement));
+
+  // 2. Dockable floating window (0.9.3) with right-panel fallback (0.9.0–0.9.2)
+  let briefCompanion:
+    | PluginPageWindowRegistration
+    | PluginSidePanelRegistration
+    | null = null;
+  if (typeof ctx.registerPageWindow === "function") {
+    const reg = ctx.registerPageWindow({
+      id: "session-brief",
+      title: "T3 Brief",
+      presentation: "floating",
+      dockable: true,
+      mount(container, panelCtx) {
+        return mountBriefCompanion(ctx, container, panelCtx, activeViews);
+      },
+    });
+    briefCompanion = reg;
+    cleanups.push(() => reg.dispose());
+  } else if (typeof ctx.registerSidePanel === "function") {
+    const reg = ctx.registerSidePanel({
+      id: "session-brief",
+      title: "T3 Brief",
+      mount(container, panelCtx) {
+        return mountBriefCompanion(ctx, container, panelCtx, activeViews);
+      },
+    });
+    briefCompanion = reg;
+    cleanups.push(() => reg.dispose());
+  }
+
+  // 3. Top-bar icon-only action + keyboard shortcut to open the T3 Brief companion
+  if (briefCompanion) {
+    const companion = briefCompanion;
+    const openBriefAction: PluginAction = {
+      id: "open-brief",
+      name: "T3 Brief",
+      icon: BRIEF_ICON,
+      shortcut: {
+        scope: { sessions: ["teaching", "practice"] },
+      },
+      run(actionCtx: PluginActionContext) {
+        if (actionCtx?.surface === "session" && actionCtx.surfaceTarget) {
+          companion.open(actionCtx.surfaceTarget);
+        } else {
+          companion.open();
+        }
+      },
+    };
+    track(ctx.registerAction(openBriefAction));
+    track(
+      ctx.placeAction({
+        id: "open-brief-top-bar",
+        actionId: "open-brief",
+        location: "top-bar",
+        sessions: ["teaching", "practice"],
+        iconOnly: true,
+      }),
+    );
+  }
+
+  // 4. Selection action (0.9.0 + 0.9.1 selection.markdown) for T3-linked sessions
+  if (typeof ctx.registerSelectionAction === "function") {
+    track(
+      ctx.registerSelectionAction({
+        id: "save-for-t3",
+        name: "Save for T3",
+        ariaLabel: "Save selected passage as a takeaway for T3 Code",
+        icon: BOOKMARK_ICON,
+        visible(selection: PluginSelection) {
+          return linkedChatIds.has(selection.sessionId);
+        },
+        disabledLabel(selection: PluginSelection) {
+          return selection.text.length > 16_000 ? "Selection too long" : null;
+        },
+        async run(selection: PluginSelection) {
+          const markdown = (selection.markdown ?? selection.text).trim();
+          if (!markdown || selection.signal.aborted) return;
+          await ctx.call("session.saveNote", {
+            chatId: selection.sessionId,
+            markdown,
+            source: "selection",
+            messageId: selection.source?.messageId,
+          });
+        },
+      }),
+    );
+  }
+
+  // 5. Transcript entry action (0.9.3) for T3-linked sessions
+  if (typeof ctx.registerTranscriptEntryAction === "function") {
+    const reg = ctx.registerTranscriptEntryAction({
+      id: "save-entry-for-t3",
+      button(entry) {
+        if (
+          entry.kind === "message" &&
+          entry.author === "tutor" &&
+          !entry.streaming &&
+          linkedChatIds.has(entry.sessionId)
+        ) {
+          return {
+            label: "Save takeaway for T3",
+            icon: "bookmark",
+          };
+        }
+        return null;
+      },
+      async run({ entry, text, signal }) {
+        const markdown = typeof text === "string" ? text.trim() : "";
+        if (!markdown || signal.aborted) return;
+        await ctx.call("session.saveNote", {
+          chatId: entry.sessionId,
+          markdown,
+          source: "entry",
+          entryId: entry.id,
+        });
+      },
+    });
+    transcriptEntryReg = reg;
+    cleanups.push(() => {
+      if (transcriptEntryReg === reg) transcriptEntryReg = null;
+      reg.dispose();
+    });
+  }
 
   const refreshViews = (): void => {
     for (const activeView of [...activeViews]) {
@@ -1380,6 +1941,9 @@ export function activate(ctx: PluginFrontendContext): PluginCleanup {
             }
           }
         }
+        if (topic === "session-updated" || topic === "queue-changed") {
+          void syncLinkedChatIds();
+        }
         refreshViews();
       }),
     );
@@ -1389,16 +1953,23 @@ export function activate(ctx: PluginFrontendContext): PluginCleanup {
     track(
       ctx.onResync(() => {
         if (disposed) return;
+        void syncLinkedChatIds();
         refreshViews();
       }),
     );
   }
 
-  // On cold start, surface Launchpad if queued requests are already waiting,
-  // without interrupting an active chat or auto-starting any session.
+  // Initial sync of linked chat IDs + surface Launchpad if pending requests await
+  // (never interrupting an active chat or auto-starting a session).
+  void syncLinkedChatIds();
   void Promise.resolve(ctx.call<StatusResult>("status"))
     .then((st) => {
-      if (disposed || !st || typeof st.pendingCount !== "number" || st.pendingCount <= 0) {
+      if (
+        disposed ||
+        !st ||
+        typeof st.pendingCount !== "number" ||
+        st.pendingCount <= 0
+      ) {
         return;
       }
       const pathname =

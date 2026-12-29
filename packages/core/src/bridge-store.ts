@@ -6,6 +6,7 @@ import {
   SessionLinkSchema,
   SessionOutcomeSchema,
   SessionRequestSchema,
+  SessionSavedNoteSchema,
   SessionsMapSchema,
   SessionStatusSchema,
   type SessionLink,
@@ -15,6 +16,8 @@ import {
   type SessionOutcomeInput,
   type SessionRequest,
   type SessionRequestInput,
+  type SessionSavedNote,
+  type SessionSavedNoteInput,
   type SessionsMap,
   type SessionSourceType,
   type SessionStatus,
@@ -36,13 +39,17 @@ export interface RequestFilter {
   status?: SessionStatus;
   sourceType?: SessionSourceType;
   mode?: SessionMode;
-  courseId?: string;
-  topicId?: string;
+  projectName?: string;
   priority?: NonNullable<SessionRequest["priority"]>;
 }
 
 export type RecordOutcomeInput = Omit<SessionOutcomeInput, "recordedAt"> & {
   recordedAt?: string;
+};
+
+export type AddSavedNoteInput = Omit<SessionSavedNoteInput, "id" | "savedAt"> & {
+  id?: string;
+  savedAt?: string;
 };
 
 export type LhSnapshot = Record<string, unknown>;
@@ -163,6 +170,7 @@ export class BridgeStore {
       throw error;
     }
 
+    const projectFilter = filter.projectName?.trim().toLowerCase();
     const requests: SessionRequest[] = [];
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
@@ -183,17 +191,11 @@ export class BridgeStore {
         continue;
       }
       if (filter.mode !== undefined && request.mode !== filter.mode) continue;
-      if (
-        filter.courseId !== undefined &&
-        request.courseId !== filter.courseId
-      ) {
-        continue;
-      }
-      if (
-        filter.topicId !== undefined &&
-        request.topicId !== filter.topicId
-      ) {
-        continue;
+      if (projectFilter !== undefined && projectFilter.length > 0) {
+        const reqProject = request.projectContext?.projectName
+          ?.trim()
+          .toLowerCase();
+        if (reqProject !== projectFilter) continue;
       }
       if (
         filter.priority !== undefined &&
@@ -292,6 +294,10 @@ export class BridgeStore {
         linkedAt: existing.linkedAt,
         outcomes:
           parsed.outcomes.length > 0 ? parsed.outcomes : existing.outcomes,
+        savedNotes:
+          parsed.savedNotes.length > 0
+            ? parsed.savedNotes
+            : existing.savedNotes,
         lastSyncedAt: parsed.lastSyncedAt ?? existing.lastSyncedAt,
       });
     } else {
@@ -309,16 +315,19 @@ export class BridgeStore {
     return hasOwnLink(links, chatId) ? links[chatId] : null;
   }
 
-  getSessionsForCourse(
-    courseId: string,
-    topicId?: string,
-  ): SessionLink[] {
+  listSessionLinks(): SessionLink[] {
+    return Object.values(this.readSessionsMap().links).sort(compareNewestFirst);
+  }
+
+  getSessionsForProject(projectRootOrName: string): SessionLink[] {
+    const target = projectRootOrName.trim().toLowerCase();
+    if (target.length === 0) return [];
     return Object.values(this.readSessionsMap().links)
-      .filter(
-        (link) =>
-          link.courseId === courseId &&
-          (topicId === undefined || link.topicId === topicId),
-      )
+      .filter((link) => {
+        const root = link.projectRoot?.trim().toLowerCase();
+        const name = link.projectName?.trim().toLowerCase();
+        return root === target || name === target;
+      })
       .sort(compareNewestFirst);
   }
 
@@ -339,6 +348,58 @@ export class BridgeStore {
     const updated = SessionLinkSchema.parse({
       ...existing,
       outcomes: [...existing.outcomes, parsedOutcome],
+      lastSyncedAt: timestamp,
+    });
+    map.links[validChatId] = updated;
+    this.writeSessionsMap(map);
+    return updated;
+  }
+
+  addSavedNote(chatId: string, note: AddSavedNoteInput): SessionLink {
+    const validChatId = assertValidChatId(chatId);
+    const map = this.readSessionsMap();
+    const existing = hasOwnLink(map.links, validChatId)
+      ? map.links[validChatId]
+      : undefined;
+    if (!existing) {
+      throw new Error(`No session link found for chat: ${validChatId}`);
+    }
+    const timestamp = this.nowIso();
+    const parsedNote: SessionSavedNote = SessionSavedNoteSchema.parse({
+      ...note,
+      id: note.id ?? `note_${randomUUID()}`,
+      savedAt: note.savedAt ?? timestamp,
+    });
+    const updated = SessionLinkSchema.parse({
+      ...existing,
+      savedNotes: [...existing.savedNotes, parsedNote],
+      lastSyncedAt: timestamp,
+    });
+    map.links[validChatId] = updated;
+    this.writeSessionsMap(map);
+    return updated;
+  }
+
+  deleteSavedNote(chatId: string, noteId: string): SessionLink {
+    const validChatId = assertValidChatId(chatId);
+    const trimmedNoteId = noteId.trim();
+    if (trimmedNoteId.length === 0) {
+      throw new Error("noteId must be a non-empty string");
+    }
+    const map = this.readSessionsMap();
+    const existing = hasOwnLink(map.links, validChatId)
+      ? map.links[validChatId]
+      : undefined;
+    if (!existing) {
+      throw new Error(`No session link found for chat: ${validChatId}`);
+    }
+    const nextNotes = existing.savedNotes.filter(
+      (item) => item.id !== trimmedNoteId,
+    );
+    const timestamp = this.nowIso();
+    const updated = SessionLinkSchema.parse({
+      ...existing,
+      savedNotes: nextNotes,
       lastSyncedAt: timestamp,
     });
     map.links[validChatId] = updated;

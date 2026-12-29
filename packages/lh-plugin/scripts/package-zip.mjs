@@ -18,7 +18,7 @@ const EXTERNAL_ATTRS = (0o100644 << 16) >>> 0;
 const DOS_MOD_TIME = 0;
 const DOS_MOD_DATE = 0x0021; // 1980-01-01
 
-const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_ENTRIES = 768;
 const MAX_ENTRY_UNCOMPRESSED_BYTES = 0x1000000;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 0x3000000;
@@ -177,6 +177,17 @@ function parseManifestBuffer(manifestBuffer, expectedId) {
   for (const field of ["name", "description", "author"]) {
     if (field in manifest && typeof manifest[field] !== "string") {
       throw new Error(`manifest.${field} must be a string when present`);
+    }
+  }
+  if ("icon" in manifest && manifest.icon !== undefined) {
+    if (
+      typeof manifest.icon !== "string" ||
+      manifest.icon.length > 64 ||
+      !MANIFEST_ID_PATTERN.test(manifest.icon)
+    ) {
+      throw new Error(
+        `manifest.icon must be a lowercase kebab-case Lucide icon name <= 64 chars (received ${JSON.stringify(manifest.icon)})`,
+      );
     }
   }
   for (const field of ["main", "backend", "styles"]) {

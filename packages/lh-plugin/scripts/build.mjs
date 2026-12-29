@@ -14,7 +14,19 @@ function resolveEsbuildCommand() {
     const mainPath = require.resolve("esbuild");
     const binPath = path.resolve(path.dirname(mainPath), "..", "bin", "esbuild");
     if (fs.existsSync(binPath)) {
-      return { command: process.execPath, args: [binPath] };
+      const fd = fs.openSync(binPath, "r");
+      const header = Buffer.alloc(2);
+      try {
+        fs.readSync(fd, header, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      // On POSIX after postinstall, bin/esbuild is replaced by a native binary;
+      // before postinstall (or on Windows) it is a Node JS script with `#!`.
+      if (header[0] === 0x23 && header[1] === 0x21) {
+        return { command: process.execPath, args: [binPath] };
+      }
+      return { command: binPath, args: [] };
     }
   } catch {
     // Fall back to an esbuild binary on PATH.

@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 export type FileContent = string | Uint8Array;
 export type FileEncoding = "utf8" | "utf-8" | BufferEncoding;
@@ -148,38 +147,6 @@ export function readJsonSafe<T>(
   try {
     const raw = fs.readFileSync(filePath, "utf8");
     return JSON.parse(raw) as T;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code !== "ENOENT") {
-      options?.onParseError?.(error, filePath);
-    }
-    return fallback;
-  }
-}
-
-export function atomicWriteYaml(filePath: string, value: unknown): void {
-  const serialized = stringifyYaml(value);
-  atomicWriteFile(
-    filePath,
-    serialized.endsWith("\n") ? serialized : `${serialized}\n`,
-  );
-}
-
-export function readYamlSafe<T>(filePath: string): T | undefined;
-export function readYamlSafe<T>(
-  filePath: string,
-  fallback: T,
-  options?: ReadSafeOptions,
-): T;
-export function readYamlSafe<T>(
-  filePath: string,
-  fallback?: T,
-  options?: ReadSafeOptions,
-): T | undefined {
-  try {
-    const raw = fs.readFileSync(filePath, "utf8");
-    const parsed = parseYaml(raw) as T | null | undefined;
-    return parsed === null || parsed === undefined ? fallback : parsed;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code !== "ENOENT") {

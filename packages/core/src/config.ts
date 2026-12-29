@@ -1,11 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { atomicWriteJson, readJsonSafe } from "./fs-utils.js";
 
 export interface LearnHarnessConfig {
-  vaultDir: string;
   bridgeDir: string;
   learnHarnessDataDir: string;
   learnHarnessExePath: string;
@@ -18,10 +16,6 @@ export type UserConfigFile = Partial<LearnHarnessConfig>;
 
 export interface ResolveConfigOptions {
   env?: NodeJS.ProcessEnv;
-  /** Override for tests/embedding; defaults to this module's URL. */
-  moduleUrl?: string;
-  /** Override for tests/embedding; defaults to `process.cwd()`. */
-  cwd?: string;
   /** Explicit config-file path; takes precedence over `T3_LH_CONFIG`. */
   configFilePath?: string;
   /** Override for tests/embedding; defaults to `process.platform`. */
@@ -32,7 +26,6 @@ export interface ResolveConfigOptions {
 
 const CONFIG_FILE_NAME = "config.json";
 const USER_CONFIG_KEYS: Array<keyof LearnHarnessConfig> = [
-  "vaultDir",
   "bridgeDir",
   "learnHarnessDataDir",
   "learnHarnessExePath",
@@ -103,62 +96,6 @@ export function getDefaultConfigFilePath(
     defaultAppDataDir(env, platform, homedir),
     "t3-learnharness",
     CONFIG_FILE_NAME,
-  );
-}
-
-function isDirectory(candidate: string): boolean {
-  try {
-    return fs.statSync(candidate).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function findAncestorVaultDir(startDir: string): string | null {
-  let current = path.resolve(startDir);
-  for (;;) {
-    if (
-      isDirectory(path.join(current, "vault")) ||
-      isDirectory(path.join(current, "packages", "core"))
-    ) {
-      return path.join(current, "vault");
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return null;
-    current = parent;
-  }
-}
-
-function getDefaultVaultDir(
-  options: ResolveConfigOptions,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  homedir: string,
-): string {
-  // Ancestor probing relies on the host filesystem and host path semantics, so
-  // only run it when resolving for the host platform.
-  if (platform === process.platform) {
-    const startDirs: string[] = [];
-
-    const moduleUrl = options.moduleUrl ?? import.meta.url;
-    try {
-      startDirs.push(path.dirname(fileURLToPath(moduleUrl)));
-    } catch {
-      // Ignore an invalid custom module URL and try the remaining candidates.
-    }
-    startDirs.push(path.resolve(options.cwd ?? process.cwd()));
-
-    for (const startDir of startDirs) {
-      const found = findAncestorVaultDir(startDir);
-      if (found) return found;
-    }
-  }
-
-  const pathApi = pathApiFor(platform);
-  return pathApi.join(
-    defaultAppDataDir(env, platform, homedir),
-    "t3-learnharness",
-    "vault",
   );
 }
 
@@ -301,12 +238,6 @@ export function resolveConfig(
     fallback();
 
   return {
-    vaultDir: pick(
-      overrides.vaultDir,
-      env.T3_LH_VAULT_DIR,
-      fileConfig.vaultDir,
-      () => getDefaultVaultDir(options, env, platform, homedir),
-    ),
     bridgeDir: pick(
       overrides.bridgeDir,
       env.T3_LH_BRIDGE_DIR,

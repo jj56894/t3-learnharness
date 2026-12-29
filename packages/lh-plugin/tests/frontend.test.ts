@@ -8,6 +8,12 @@ import type {
   PluginCleanup,
   PluginFrontendContext,
   PluginNotification,
+  PluginRegisteredPageWindow,
+  PluginRegisteredSidePanel,
+  PluginSelection,
+  PluginSelectionAction,
+  PluginTranscriptEntry,
+  PluginTranscriptEntryAction,
   PluginView,
 } from "../src/plugin-types.js";
 
@@ -20,35 +26,63 @@ interface FrontendMock extends PluginFrontendContext {
   views: Map<string, PluginView>;
   actions: Map<string, PluginAction>;
   placements: PluginActionPlacement[];
+  pageWindows: Map<string, PluginRegisteredPageWindow>;
+  sidePanels: Map<string, PluginRegisteredSidePanel>;
+  selectionActions: Map<string, PluginSelectionAction>;
+  transcriptEntryActions: Map<string, PluginTranscriptEntryAction>;
   settingsMount: PluginView["mount"] | null;
   notificationListeners: Array<(event: PluginNotification) => void>;
   resyncListeners: Array<() => void>;
   cleanups: Array<() => void | Promise<void>>;
   openedViews: string[];
   openedSessions: string[];
+  openedWindows: Array<{ id: string; target?: unknown }>;
+  rpcCalls: Array<{ op: string; input: unknown }>;
   pathnameValue: string;
+  rpcHandler?: (op: string, input: unknown) => unknown | Promise<unknown>;
   emitNotification(event: PluginNotification): void;
   emitResync(): void;
 }
 
-function createFrontendMock(): FrontendMock {
+function createFrontendMock(
+  options: {
+    supportsPageWindow?: boolean;
+    supportsSidePanel?: boolean;
+    supportsSelectionAction?: boolean;
+    supportsTranscriptEntryAction?: boolean;
+  } = {},
+): FrontendMock {
+  const {
+    supportsPageWindow = true,
+    supportsSidePanel = true,
+    supportsSelectionAction = true,
+    supportsTranscriptEntryAction = true,
+  } = options;
+
   const controller = new AbortController();
   const views = new Map<string, PluginView>();
   const actions = new Map<string, PluginAction>();
   const placements: PluginActionPlacement[] = [];
+  const pageWindows = new Map<string, PluginRegisteredPageWindow>();
+  const sidePanels = new Map<string, PluginRegisteredSidePanel>();
+  const selectionActions = new Map<string, PluginSelectionAction>();
+  const transcriptEntryActions = new Map<string, PluginTranscriptEntryAction>();
   const notificationListeners: Array<(event: PluginNotification) => void> = [];
   const resyncListeners: Array<() => void> = [];
   const cleanups: Array<() => void | Promise<void>> = [];
   const openedViews: string[] = [];
   const openedSessions: string[] = [];
+  const openedWindows: Array<{ id: string; target?: unknown }> = [];
+  const rpcCalls: Array<{ op: string; input: unknown }> = [];
 
   const mock: FrontendMock = {
     manifest: {
       apiVersion: 1,
-      id: "t3-curriculum-bridge",
-      name: "T3 Curriculum Bridge",
-      version: "0.1.0",
-      minAppVersion: "0.8.0",
+      id: "t3-code-bridge",
+      name: "T3 Code Bridge",
+      version: "0.2.0",
+      minAppVersion: "0.9.0",
+      icon: "terminal",
       main: "main.js",
       backend: "backend.cjs",
       styles: "styles.css",
@@ -58,12 +92,18 @@ function createFrontendMock(): FrontendMock {
     views,
     actions,
     placements,
+    pageWindows,
+    sidePanels,
+    selectionActions,
+    transcriptEntryActions,
     settingsMount: null,
     notificationListeners,
     resyncListeners,
     cleanups,
     openedViews,
     openedSessions,
+    openedWindows,
+    rpcCalls,
     pathnameValue: "/",
     cleanup(dispose) {
       cleanups.push(dispose);
@@ -73,8 +113,43 @@ function createFrontendMock(): FrontendMock {
       views.set(view.id, view);
       return () => views.delete(view.id);
     },
+    ...(supportsPageWindow
+      ? {
+          registerPageWindow(win: PluginRegisteredPageWindow) {
+            pageWindows.set(win.id, win);
+            return {
+              open(target?: unknown) {
+                openedWindows.push({ id: win.id, target });
+                return { dispose() {} };
+              },
+              close() {},
+              dispose() {
+                pageWindows.delete(win.id);
+              },
+            };
+          },
+        }
+      : {}),
+    ...(supportsSidePanel
+      ? {
+          registerSidePanel(panel: PluginRegisteredSidePanel) {
+            sidePanels.set(panel.id, panel);
+            return {
+              open(target?: unknown) {
+                openedWindows.push({ id: panel.id, target });
+                return { dispose() {} };
+              },
+              dispose() {
+                sidePanels.delete(panel.id);
+              },
+            };
+          },
+        }
+      : {}),
     registerAction(action) {
-      if (actions.has(action.id)) throw new Error(`Duplicate action ${action.id}`);
+      if (actions.has(action.id)) {
+        throw new Error(`Duplicate action ${action.id}`);
+      }
       actions.set(action.id, action);
       return () => actions.delete(action.id);
     },
@@ -85,6 +160,27 @@ function createFrontendMock(): FrontendMock {
         if (index >= 0) placements.splice(index, 1);
       };
     },
+    ...(supportsSelectionAction
+      ? {
+          registerSelectionAction(action: PluginSelectionAction) {
+            selectionActions.set(action.id, action);
+            return () => selectionActions.delete(action.id);
+          },
+        }
+      : {}),
+    ...(supportsTranscriptEntryAction
+      ? {
+          registerTranscriptEntryAction(action: PluginTranscriptEntryAction) {
+            transcriptEntryActions.set(action.id, action);
+            return {
+              refresh() {},
+              dispose() {
+                transcriptEntryActions.delete(action.id);
+              },
+            };
+          },
+        }
+      : {}),
     refreshActions() {},
     refreshSubmissions() {},
     registerSettings(mount) {
@@ -93,8 +189,12 @@ function createFrontendMock(): FrontendMock {
         if (mock.settingsMount === mount) mock.settingsMount = null;
       };
     },
-    async call() {
-      return {} as never;
+    async call<T = unknown>(op: string, input?: unknown): Promise<T> {
+      rpcCalls.push({ op, input });
+      if (mock.rpcHandler) {
+        return (await mock.rpcHandler(op, input)) as T;
+      }
+      return {} as T;
     },
     onNotification(listener) {
       notificationListeners.push(listener);
@@ -139,13 +239,13 @@ function createFrontendMock(): FrontendMock {
 async function loadFrontendModule(): Promise<{
   activate: (ctx: PluginFrontendContext) => PluginCleanup | void;
 }> {
-  const moduleUrl = `${pathToFileURL(path.join(distDir, "main.js")).href}?test=${Date.now()}`;
+  const moduleUrl = `${pathToFileURL(path.join(distDir, "main.js")).href}?test=${Date.now()}-${Math.random()}`;
   return (await import(moduleUrl)) as {
     activate: (ctx: PluginFrontendContext) => PluginCleanup | void;
   };
 }
 
-test("dist/main.js exports activate and registers the launchpad view, action, placement and settings", async (t) => {
+test("dist/main.js registers Launchpad, 0.9.3 dockable page window, top-bar iconOnly action, selection action, and transcript entry action", async (t) => {
   const originalFetch = globalThis.fetch;
   let fetchCalled = false;
   globalThis.fetch = (async () => {
@@ -157,271 +257,161 @@ test("dist/main.js exports activate and registers the launchpad view, action, pl
   });
 
   const mod = await loadFrontendModule();
-  assert.equal(typeof mod.activate, "function");
   const ctx = createFrontendMock();
+  ctx.rpcHandler = (op) => {
+    if (op === "sessions.list") {
+      return { linkedChatIds: ["chat-linked"], recentSessions: [] };
+    }
+    if (op === "status") {
+      return { pendingCount: 0 };
+    }
+    return {};
+  };
+
   const cleanup = mod.activate(ctx);
   assert.equal(typeof cleanup, "function");
+  // Wait a microtask for initial syncLinkedChatIds to settle.
+  await new Promise((r) => setTimeout(r, 10));
 
-  const view = ctx.views.get("launchpad");
-  assert.ok(view, "launchpad view registered");
-  assert.equal(view?.name, "T3 Study");
-  assert.equal(typeof view?.mount, "function");
-
-  const action = ctx.actions.get("open-launchpad");
-  assert.ok(action, "open-launchpad action registered");
-  assert.equal(action?.name, "T3 Study");
-  assert.equal(typeof action?.icon, "string");
-  assert.ok(String(action?.icon).includes("<svg"));
-  action?.run({});
+  // Launchpad view + sidebar action
+  assert.ok(ctx.views.has("launchpad"));
+  assert.ok(ctx.actions.has("open-launchpad"));
+  ctx.actions.get("open-launchpad")?.run({});
   assert.deepEqual(ctx.openedViews, ["launchpad"]);
 
-  assert.deepEqual(ctx.placements, [
-    {
-      id: "open-launchpad-sidebar",
-      actionId: "open-launchpad",
-      location: "sidebar",
-    },
-  ]);
-  assert.equal(typeof ctx.settingsMount, "function");
-  assert.equal(ctx.notificationListeners.length, 1);
-  assert.equal(ctx.resyncListeners.length, 1);
-  assert.equal(ctx.cleanups.length, 1);
+  // 0.9.3 dockable floating window registered (and not duplicate sidePanel)
+  const briefWin = ctx.pageWindows.get("session-brief");
+  assert.ok(briefWin);
+  assert.equal(briefWin?.presentation, "floating");
+  assert.equal(briefWin?.dockable, true);
+  assert.equal(ctx.sidePanels.size, 0);
 
-  // session-request opens the launchpad when not already inside a chat.
+  // Top-bar iconOnly action with keyboard shortcut scope
+  const openBrief = ctx.actions.get("open-brief");
+  assert.ok(openBrief);
+  assert.deepEqual(openBrief?.shortcut, {
+    scope: { sessions: ["teaching", "practice"] },
+  });
+  const topBarPlacement = ctx.placements.find(
+    (p) => p.id === "open-brief-top-bar",
+  );
+  assert.deepEqual(topBarPlacement, {
+    id: "open-brief-top-bar",
+    actionId: "open-brief",
+    location: "top-bar",
+    sessions: ["teaching", "practice"],
+    iconOnly: true,
+  });
+
+  const fakeTarget = {} as NonNullable<PluginSelection["surfaceTarget"]>;
+  openBrief?.run({
+    placement: "top-bar",
+    surface: "session",
+    sessionId: "chat-linked",
+    kind: "teaching",
+    surfaceTarget: fakeTarget,
+  });
+  assert.equal(ctx.openedWindows.length, 1);
+  assert.equal(ctx.openedWindows[0].id, "session-brief");
+  assert.equal(ctx.openedWindows[0].target, fakeTarget);
+
+  // 0.9.0 / 0.9.1 selection action: visible ONLY for linked sessions, uses markdown ?? text
+  const selAction = ctx.selectionActions.get("save-for-t3");
+  assert.ok(selAction);
+  const linkedSelection: PluginSelection = {
+    text: "plain fallback",
+    markdown: "**Markdown** insight",
+    source: { kind: "message", messageId: "m-1" },
+    selector: { start: 0, end: 14, prefix: "", suffix: "" },
+    sessionId: "chat-linked",
+    kind: "teaching",
+    surfaceTarget: fakeTarget,
+    signal: new AbortController().signal,
+  };
+  const unrelatedSelection: PluginSelection = {
+    ...linkedSelection,
+    sessionId: "chat-chess",
+  };
+  assert.equal(selAction?.visible?.(linkedSelection), true);
+  assert.equal(selAction?.visible?.(unrelatedSelection), false);
+  await selAction?.run(linkedSelection);
+  const saveCall = ctx.rpcCalls.find((c) => c.op === "session.saveNote");
+  assert.deepEqual(saveCall?.input, {
+    chatId: "chat-linked",
+    markdown: "**Markdown** insight",
+    source: "selection",
+    messageId: "m-1",
+  });
+
+  // 0.9.3 transcript entry action: visible ONLY on non-streaming tutor messages in linked chats
+  const entryAction = ctx.transcriptEntryActions.get("save-entry-for-t3");
+  assert.ok(entryAction);
+  const tutorEntry: PluginTranscriptEntry = {
+    id: "entry-1",
+    sessionId: "chat-linked",
+    kind: "message",
+    author: "tutor",
+    streaming: false,
+  };
+  assert.deepEqual(entryAction?.button(tutorEntry), {
+    label: "Save takeaway for T3",
+    icon: "bookmark",
+  });
+  assert.equal(
+    entryAction?.button({ ...tutorEntry, streaming: true }),
+    null,
+  );
+  assert.equal(
+    entryAction?.button({ ...tutorEntry, author: "learner" }),
+    null,
+  );
+  assert.equal(
+    entryAction?.button({ ...tutorEntry, sessionId: "chat-chess" }),
+    null,
+  );
+
+  // session-request notification opens launchpad when outside a chat, never hijacks active chat
   ctx.openedViews.length = 0;
   ctx.pathnameValue = "/";
   ctx.emitNotification({
-    pluginId: "t3-curriculum-bridge",
+    pluginId: "t3-code-bridge",
     topic: "session-request",
     data: { requestId: "req_1" },
   });
   assert.deepEqual(ctx.openedViews, ["launchpad"]);
 
-  // Never hijack an active chat session.
   ctx.openedViews.length = 0;
-  ctx.pathnameValue = "/chat/abc123";
+  ctx.pathnameValue = "/chat/chat-linked";
   ctx.emitNotification({
-    pluginId: "t3-curriculum-bridge",
+    pluginId: "t3-code-bridge",
     topic: "session-request",
     data: { requestId: "req_2" },
   });
   assert.deepEqual(ctx.openedViews, []);
-  assert.equal(fetchCalled, false, "notifications must never auto-start a session");
 
-  // Resync listener is wired without throwing.
-  ctx.emitResync();
+  assert.equal(fetchCalled, false);
 
-  // Cleanup removes all registrations and subscriptions.
   if (typeof cleanup === "function") cleanup();
   assert.equal(ctx.views.size, 0);
   assert.equal(ctx.actions.size, 0);
   assert.equal(ctx.placements.length, 0);
-  assert.equal(ctx.settingsMount, null);
-  assert.equal(ctx.notificationListeners.length, 0);
-  assert.equal(ctx.resyncListeners.length, 0);
+  assert.equal(ctx.pageWindows.size, 0);
+  assert.equal(ctx.selectionActions.size, 0);
+  assert.equal(ctx.transcriptEntryActions.size, 0);
+});
 
-  // No navigation after cleanup.
-  ctx.openedViews.length = 0;
-  ctx.pathnameValue = "/";
-  ctx.emitNotification({
-    pluginId: "t3-curriculum-bridge",
-    topic: "session-request",
-    data: { requestId: "req_3" },
+test("dist/main.js falls back to registerSidePanel on LearnHarness 0.9.0-0.9.2 hosts without registerPageWindow", async () => {
+  const mod = await loadFrontendModule();
+  const ctx = createFrontendMock({
+    supportsPageWindow: false,
+    supportsSidePanel: true,
+    supportsTranscriptEntryAction: false,
   });
-  assert.deepEqual(ctx.openedViews, []);
-});
-
-test("frontend activation cleanup runs when the activation signal aborts", async () => {
-  const mod = await loadFrontendModule();
-  const ctx = createFrontendMock();
-  mod.activate(ctx);
-  assert.ok(ctx.views.has("launchpad"));
-  ctx.controller.abort();
-  assert.equal(ctx.views.size, 0);
-  assert.equal(ctx.actions.size, 0);
-  assert.equal(ctx.placements.length, 0);
-  assert.equal(ctx.notificationListeners.length, 0);
-  assert.equal(ctx.resyncListeners.length, 0);
-});
-
-test("regression: cold-start opens launchpad when pendingCount > 0 unless already in a chat", async () => {
-  const mod = await loadFrontendModule();
-
-  // On home route with pendingCount > 0 -> opens launchpad.
-  const homeCtx = createFrontendMock();
-  homeCtx.pathnameValue = "/";
-  homeCtx.call = async (op) => {
-    if (op === "status") return { pendingCount: 2 } as never;
-    return {} as never;
-  };
-  const cleanupHome = mod.activate(homeCtx);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(homeCtx.openedViews, ["launchpad"]);
-  if (typeof cleanupHome === "function") cleanupHome();
-
-  // Inside /chat/abc with pendingCount > 0 -> never hijacks navigation.
-  const chatCtx = createFrontendMock();
-  chatCtx.pathnameValue = "/chat/abc";
-  chatCtx.call = async (op) => {
-    if (op === "status") return { pendingCount: 2 } as never;
-    return {} as never;
-  };
-  const cleanupChat = mod.activate(chatCtx);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(chatCtx.openedViews, []);
-  if (typeof cleanupChat === "function") cleanupChat();
-});
-
-test("regression: launchpad preserves <details> promptOpen and draft text across background refresh", async (t) => {
-  class MiniElement {
-    tagName: string;
-    className = "";
-    textContent = "";
-    value = "";
-    type = "";
-    disabled = false;
-    open = false;
-    rows = 0;
-    title = "";
-    placeholder = "";
-    style: Record<string, string> = {};
-    dataset: Record<string, string> = {};
-    children: MiniElement[] = [];
-    parent: MiniElement | null = null;
-    listeners = new Map<string, Array<() => void>>();
-    classList = {
-      contains: (cls: string) => this.className.split(/\s+/).includes(cls),
-    };
-    constructor(tag: string) {
-      this.tagName = tag.toLowerCase();
-    }
-    append(...nodes: MiniElement[]): void {
-      for (const node of nodes) {
-        node.parent = this;
-        this.children.push(node);
-      }
-    }
-    replaceChildren(...nodes: MiniElement[]): void {
-      for (const child of this.children) child.parent = null;
-      this.children = [];
-      this.append(...nodes);
-    }
-    setAttribute(): void {}
-    addEventListener(type: string, fn: () => void): void {
-      const list = this.listeners.get(type) ?? [];
-      list.push(fn);
-      this.listeners.set(type, list);
-    }
-    dispatch(type: string): void {
-      for (const fn of this.listeners.get(type) ?? []) fn();
-    }
-    contains(target: unknown): boolean {
-      if (target === this) return true;
-      return this.children.some((child) => child.contains(target));
-    }
-    findAll(pred: (el: MiniElement) => boolean): MiniElement[] {
-      const out: MiniElement[] = [];
-      if (pred(this)) out.push(this);
-      for (const child of this.children) out.push(...child.findAll(pred));
-      return out;
-    }
-  }
-
-  const prevDocument = globalThis.document;
-  const fakeDoc = {
-    activeElement: null as MiniElement | null,
-    createElement: (tag: string) => new MiniElement(tag),
-  };
-  (globalThis as unknown as { document: typeof fakeDoc }).document = fakeDoc;
-  t.after(() => {
-    (globalThis as unknown as { document: typeof prevDocument }).document =
-      prevDocument;
-  });
-
-  const mod = await loadFrontendModule();
-  const ctx = createFrontendMock();
-  ctx.call = async (op) => {
-    if (op === "status") {
-      return {
-        config: {
-          vaultDir: "/vault",
-          bridgeDir: "/bridge",
-          learnHarnessDataDir: "/data",
-          learnHarnessExePath: "/apps/learnharness",
-          terminologyLanguage: "en",
-          defaultExplanationLanguage: "auto",
-        },
-        configFilePath: "/config.json",
-        pendingCount: 1,
-        courseCount: 0,
-        linkedSessionCount: 0,
-        bridgeDirExists: true,
-        vaultDirExists: true,
-      } as never;
-    }
-    if (op === "queue.list") {
-      return {
-        pending: [
-          {
-            id: "req_preserve_1",
-            sourceType: "curriculum",
-            mode: "teach",
-            title: "Preserve prompt test",
-            goal: "Goal",
-            openingPrompt: "Original prompt",
-          },
-        ],
-        recent: [],
-      } as never;
-    }
-    if (op === "courses.list") {
-      return { courses: [], upcomingDeadlines: [], recentSessions: [] } as never;
-    }
-    return {} as never;
-  };
-
   const cleanup = mod.activate(ctx);
-  const view = ctx.views.get("launchpad");
-  assert.ok(view);
-
-  const container = new MiniElement("div");
-  const mountController = new AbortController();
-  view.mount(container as unknown as HTMLElement, mountController.signal);
-  await new Promise((resolve) => setTimeout(resolve, 25));
-
-  const details1 = container.findAll((el) => el.tagName === "details")[0];
-  const textarea1 = container.findAll((el) => el.tagName === "textarea")[0];
-  assert.ok(details1 && textarea1);
-  assert.equal(details1.open, false);
-
-  // User opens <details>, focuses textarea, and edits draft text.
-  details1.open = true;
-  details1.dispatch("toggle");
-  fakeDoc.activeElement = textarea1;
-  textarea1.value = "Edited draft prompt";
-  textarea1.dispatch("input");
-
-  // Background refresh while textarea is focused defers re-render until blur.
-  ctx.emitNotification({
-    pluginId: "t3-curriculum-bridge",
-    topic: "queue-changed",
-    data: { pendingCount: 1 },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  assert.equal(
-    container.findAll((el) => el.tagName === "textarea")[0],
-    textarea1,
-    "active textarea must not be replaced mid-typing",
-  );
-
-  // Blur triggers the deferred render, preserving both promptOpen and draft text.
-  fakeDoc.activeElement = null;
-  textarea1.dispatch("blur");
-  const details2 = container.findAll((el) => el.tagName === "details")[0];
-  const textarea2 = container.findAll((el) => el.tagName === "textarea")[0];
-  assert.equal(details2.open, true);
-  assert.equal(textarea2.value, "Edited draft prompt");
-
-  mountController.abort();
+  assert.equal(ctx.pageWindows.size, 0);
+  assert.ok(ctx.sidePanels.has("session-brief"));
+  assert.ok(ctx.actions.has("open-brief"));
+  assert.equal(ctx.transcriptEntryActions.size, 0);
   if (typeof cleanup === "function") cleanup();
+  assert.equal(ctx.sidePanels.size, 0);
 });

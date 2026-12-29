@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   getDefaultConfigFilePath,
   resolveConfig,
@@ -10,33 +9,8 @@ import {
 } from "../src/config.js";
 import { createTempDir, writeFile } from "./test-helpers.js";
 
-const testDir = path.dirname(fileURLToPath(import.meta.url));
-const packageRoot = path.resolve(testDir, "../..");
-const repoRoot = path.resolve(packageRoot, "../..");
-
-function fakeModuleUrl(dir: string): string {
-  return pathToFileURL(path.join(dir, "module", "config.js")).href;
-}
-
-test("resolveConfig finds the repository vault by default on the host platform", (t) => {
-  const dir = createTempDir(t, "t3lh-config-repo");
-  const config = resolveConfig(
-    {},
-    {
-      env: { T3_LH_CONFIG: path.join(dir, "missing-config.json") },
-      platform: process.platform,
-      homedir: path.join(dir, "home"),
-    },
-  );
-
-  assert.equal(config.vaultDir, path.join(repoRoot, "vault"));
-  assert.equal(config.terminologyLanguage, "en");
-  assert.equal(config.defaultExplanationLanguage, "auto");
-});
-
 test("resolveConfig uses Windows defaults and APPDATA/LOCALAPPDATA paths", (t) => {
   const dir = createTempDir(t, "t3lh-config-win32");
-  const moduleUrl = fakeModuleUrl(dir);
   const homedir = "C:\\profiles\\tester";
   const appData = "C:\\profiles\\tester\\AppData\\Roaming";
   const localAppData = "C:\\profiles\\tester\\AppData\\Local";
@@ -48,10 +22,9 @@ test("resolveConfig uses Windows defaults and APPDATA/LOCALAPPDATA paths", (t) =
 
   const config = resolveConfig(
     {},
-    { env, platform: "win32", homedir, cwd: dir, moduleUrl },
+    { env, platform: "win32", homedir },
   );
 
-  assert.equal(config.vaultDir, path.win32.join(appData, "t3-learnharness", "vault"));
   assert.equal(config.bridgeDir, path.win32.join(appData, "t3-learnharness", "bridge"));
   assert.equal(
     config.learnHarnessDataDir,
@@ -61,6 +34,8 @@ test("resolveConfig uses Windows defaults and APPDATA/LOCALAPPDATA paths", (t) =
     config.learnHarnessExePath,
     path.win32.join(localAppData, "Programs", "learnharness", "LearnHarness.exe"),
   );
+  assert.equal(config.terminologyLanguage, "en");
+  assert.equal(config.defaultExplanationLanguage, "auto");
   assert.equal(
     getDefaultConfigFilePath(env, "win32", homedir),
     path.win32.join(appData, "t3-learnharness", "config.json"),
@@ -72,11 +47,7 @@ test("resolveConfig uses Windows defaults and APPDATA/LOCALAPPDATA paths", (t) =
   };
   const fallback = resolveConfig(
     {},
-    { env: fallbackEnv, platform: "win32", homedir, cwd: dir, moduleUrl },
-  );
-  assert.equal(
-    fallback.vaultDir,
-    "C:\\profiles\\tester\\AppData\\Roaming\\t3-learnharness\\vault",
+    { env: fallbackEnv, platform: "win32", homedir },
   );
   assert.equal(
     fallback.bridgeDir,
@@ -98,18 +69,16 @@ test("resolveConfig uses Windows defaults and APPDATA/LOCALAPPDATA paths", (t) =
 
 test("resolveConfig uses macOS Application Support defaults", (t) => {
   const dir = createTempDir(t, "t3lh-config-darwin");
-  const moduleUrl = fakeModuleUrl(dir);
   const homedir = "/Volumes/Data/tester";
   const env: NodeJS.ProcessEnv = {
     T3_LH_CONFIG: path.join(dir, "missing-config.json"),
   };
   const config = resolveConfig(
     {},
-    { env, platform: "darwin", homedir, cwd: dir, moduleUrl },
+    { env, platform: "darwin", homedir },
   );
   const appData = "/Volumes/Data/tester/Library/Application Support";
 
-  assert.equal(config.vaultDir, `${appData}/t3-learnharness/vault`);
   assert.equal(config.bridgeDir, `${appData}/t3-learnharness/bridge`);
   assert.equal(config.learnHarnessDataDir, `${appData}/LearnHarness/data`);
   assert.equal(
@@ -121,17 +90,15 @@ test("resolveConfig uses macOS Application Support defaults", (t) => {
 
 test("resolveConfig uses Linux XDG defaults and custom XDG_CONFIG_HOME", (t) => {
   const dir = createTempDir(t, "t3lh-config-linux");
-  const moduleUrl = fakeModuleUrl(dir);
   const homedir = "/virtual/tester";
   const env: NodeJS.ProcessEnv = {
     T3_LH_CONFIG: path.join(dir, "missing-config.json"),
   };
   const config = resolveConfig(
     {},
-    { env, platform: "linux", homedir, cwd: dir, moduleUrl },
+    { env, platform: "linux", homedir },
   );
 
-  assert.equal(config.vaultDir, "/virtual/tester/.config/t3-learnharness/vault");
   assert.equal(config.bridgeDir, "/virtual/tester/.config/t3-learnharness/bridge");
   assert.equal(config.learnHarnessDataDir, "/virtual/tester/.config/LearnHarness/data");
   assert.ok(config.learnHarnessExePath.endsWith("/learnharness"));
@@ -149,9 +116,8 @@ test("resolveConfig uses Linux XDG defaults and custom XDG_CONFIG_HOME", (t) => 
   };
   const xdgConfig = resolveConfig(
     {},
-    { env: xdgEnv, platform: "linux", homedir, cwd: dir, moduleUrl },
+    { env: xdgEnv, platform: "linux", homedir },
   );
-  assert.equal(xdgConfig.vaultDir, "/custom/config/t3-learnharness/vault");
   assert.equal(xdgConfig.bridgeDir, "/custom/config/t3-learnharness/bridge");
   assert.equal(xdgConfig.learnHarnessDataDir, "/custom/config/LearnHarness/data");
   assert.equal(
@@ -167,7 +133,6 @@ test("resolveConfig follows override > env > config file > defaults priority", (
   writeFile(
     configFile,
     JSON.stringify({
-      vaultDir: "file-vault",
       bridgeDir: "file-bridge",
       learnHarnessDataDir: "file-data",
       learnHarnessExePath: "file-learnharness",
@@ -179,18 +144,16 @@ test("resolveConfig follows override > env > config file > defaults priority", (
   const envWithAll: NodeJS.ProcessEnv = {
     APPDATA: appData,
     T3_LH_CONFIG: configFile,
-    T3_LH_VAULT_DIR: "env-vault",
     T3_LH_BRIDGE_DIR: "env-bridge",
     T3_LH_DATA_DIR: "env-data",
     T3_LH_EXE_PATH: "env-learnharness",
   };
 
   const withOverrides = resolveConfig(
-    { vaultDir: "override-vault" },
+    { bridgeDir: "override-bridge" },
     { env: envWithAll, platform: "win32", homedir: path.join(dir, "home") },
   );
-  assert.equal(withOverrides.vaultDir, "override-vault");
-  assert.equal(withOverrides.bridgeDir, "env-bridge");
+  assert.equal(withOverrides.bridgeDir, "override-bridge");
   assert.equal(withOverrides.learnHarnessDataDir, "env-data");
   assert.equal(withOverrides.learnHarnessExePath, "env-learnharness");
   assert.equal(withOverrides.terminologyLanguage, "hr");
@@ -207,7 +170,6 @@ test("resolveConfig follows override > env > config file > defaults priority", (
       homedir: path.join(dir, "home"),
     },
   );
-  assert.equal(fileValues.vaultDir, "file-vault");
   assert.equal(fileValues.bridgeDir, "file-bridge");
   assert.equal(fileValues.learnHarnessDataDir, "file-data");
   assert.equal(fileValues.learnHarnessExePath, "file-learnharness");
@@ -215,12 +177,9 @@ test("resolveConfig follows override > env > config file > defaults priority", (
 
 test("resolveConfig uses LH_DATA_DIR as a learnHarnessDataDir fallback", (t) => {
   const dir = createTempDir(t, "t3lh-config-lh-data");
-  const moduleUrl = fakeModuleUrl(dir);
   const baseOptions = {
     platform: "linux" as const,
     homedir: "/virtual/tester",
-    cwd: dir,
-    moduleUrl,
   };
   const lhDataDir = path.join(dir, "lh-runtime-data");
 
@@ -301,26 +260,20 @@ test("resolveConfig reads the default user config file and ignores corrupt JSON"
     env.XDG_CONFIG_HOME = path.join(dir, "xdg-config");
   }
   const defaultPath = getDefaultConfigFilePath(env, platform, homedir);
-  const moduleUrl = fakeModuleUrl(dir);
   writeFile(
     defaultPath,
-    JSON.stringify({ vaultDir: "from-default-path", bridgeDir: "b" }),
+    JSON.stringify({ bridgeDir: "from-default-bridge" }),
   );
   const config = resolveConfig(
     {},
-    { env, platform, homedir, cwd: dir, moduleUrl },
+    { env, platform, homedir },
   );
-  assert.equal(config.vaultDir, "from-default-path");
-  assert.equal(config.bridgeDir, "b");
+  assert.equal(config.bridgeDir, "from-default-bridge");
 
   writeFile(defaultPath, "{ not valid json");
   const fallbackConfig = resolveConfig(
     {},
-    { env, platform, homedir, cwd: dir, moduleUrl },
-  );
-  assert.equal(
-    fallbackConfig.vaultDir,
-    path.join(path.dirname(defaultPath), "vault"),
+    { env, platform, homedir },
   );
   assert.equal(
     fallbackConfig.bridgeDir,
@@ -333,24 +286,24 @@ test("saveUserConfig merges, preserves unknown keys, and honors default path", (
   const configFile = path.join(dir, "config.json");
   writeFile(
     configFile,
-    JSON.stringify({ vaultDir: "old-vault", customKey: "keep-me" }),
+    JSON.stringify({ bridgeDir: "old-bridge", customKey: "keep-me" }),
   );
 
   const saved = saveUserConfig(
-    { vaultDir: "new-vault", bridgeDir: "new-bridge" },
+    { bridgeDir: "new-bridge", defaultExplanationLanguage: "de" },
     configFile,
   );
-  assert.equal(saved.vaultDir, "new-vault");
   assert.equal(saved.bridgeDir, "new-bridge");
+  assert.equal(saved.defaultExplanationLanguage, "de");
 
   const onDisk = JSON.parse(fs.readFileSync(configFile, "utf8")) as Record<
     string,
     unknown
   >;
   assert.deepEqual(onDisk, {
-    vaultDir: "new-vault",
-    customKey: "keep-me",
     bridgeDir: "new-bridge",
+    customKey: "keep-me",
+    defaultExplanationLanguage: "de",
   });
 
   const platform = process.platform;
@@ -384,11 +337,14 @@ test("saveUserConfig strips prototype-polluting keys from existing config", (t) 
   const configFile = path.join(dir, "config.json");
   writeFile(
     configFile,
-    '{"__proto__":{"polluted":true},"constructor":{"bad":1},"vaultDir":"v1"}',
+    '{"__proto__":{"polluted":true},"constructor":{"bad":1},"defaultExplanationLanguage":"hr"}',
   );
   saveUserConfig({ bridgeDir: "b1" }, configFile);
   const rawText = fs.readFileSync(configFile, "utf8");
   assert.equal(rawText.includes("__proto__"), false);
   assert.equal(rawText.includes("constructor"), false);
-  assert.deepEqual(JSON.parse(rawText), { vaultDir: "v1", bridgeDir: "b1" });
+  assert.deepEqual(JSON.parse(rawText), {
+    defaultExplanationLanguage: "hr",
+    bridgeDir: "b1",
+  });
 });

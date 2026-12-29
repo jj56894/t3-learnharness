@@ -1,6 +1,5 @@
 import {
   normalizeLanguagePolicy,
-  type CourseConfig,
   type GraphPropositionRef,
   type LanguagePolicy,
   type LanguagePolicyInput,
@@ -8,8 +7,6 @@ import {
   type ProjectContext,
   type SessionMode,
   type SessionSourceType,
-  type SyllabusUnit,
-  type Topic,
 } from "./schemas.js";
 
 export const MAX_OPENING_PROMPT_CHARS = 2100;
@@ -36,18 +33,7 @@ export interface SessionBriefInput {
   architectureNotes?: string;
   relatedConcepts?: string[];
 
-  // Curriculum context
-  course?: Partial<CourseConfig> & { name?: string };
-  topic?: Partial<Topic>;
-  unit?: Partial<SyllabusUnit>;
-  courseId?: string;
-  courseTitle?: string;
-  courseCode?: string;
-  topicId?: string;
-  topicTitle?: string;
-  unitTitle?: string;
-  syllabusObjectives?: string[];
-  examConstraints?: string;
+  // Optional references & graph focus
   materialRefs?: MaterialRef[];
   graphPropositions?: GraphPropositionRef[];
   estimatedMinutes?: number;
@@ -220,62 +206,8 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
     .map((concept) => normalizeText(concept, 60))
     .filter((concept) => concept.length > 0);
 
-  const course = input.course;
-  const courseCode = normalizeText(
-    firstNonEmpty(course?.code, input.courseCode),
-    40,
-  );
-  const courseTitle = normalizeText(
-    firstNonEmpty(course?.title, course?.name, input.courseTitle),
-    100,
-  );
-  const courseId = normalizeText(
-    firstNonEmpty(course?.id, input.courseId),
-    64,
-  );
-  let courseLabel = "";
-  if (courseCode.length > 0 && courseTitle.length > 0) {
-    courseLabel =
-      courseTitle.toLowerCase().includes(courseCode.toLowerCase())
-        ? courseTitle
-        : `${courseCode} — ${courseTitle}`;
-  } else {
-    courseLabel = firstNonEmpty(courseTitle, courseCode, courseId);
-  }
-  courseLabel = normalizeText(courseLabel, 140);
-
-  const topic = input.topic;
-  const topicTitle = normalizeText(
-    firstNonEmpty(topic?.title, input.topicTitle),
-    100,
-  );
-  const topicId = normalizeText(
-    firstNonEmpty(topic?.id, input.topicId),
-    64,
-  );
-  const unitTitle = normalizeText(
-    firstNonEmpty(input.unit?.title, input.unitTitle),
-    100,
-  );
-  const displayTopic = topicTitle || topicId || "Unspecified topic";
-  const topicWithId =
-    topicTitle.length > 0 && topicId.length > 0 && topicTitle !== topicId
-      ? `${topicTitle} (${topicId})`
-      : displayTopic;
-
-  const objectives = (
-    input.syllabusObjectives ??
-    topic?.objectives ??
-    []
-  )
-    .map((objective) => normalizeText(objective, 220))
-    .filter((objective) => objective.length > 0);
-  const materialRefs = input.materialRefs ?? topic?.materialRefs ?? [];
+  const materialRefs = input.materialRefs ?? [];
   const graphPropositions = input.graphPropositions ?? [];
-  const examConstraints = normalizeText(
-    firstNonEmpty(input.examConstraints, course?.examStyle),
-    350,
-  );
 
   const estimatedMinutes =
     typeof input.estimatedMinutes === "number" &&
@@ -287,40 +219,28 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
   const goalRaw = firstNonEmpty(
     input.goal,
     focusQuestion,
-    topicTitle,
-    topicId,
-    objectives[0],
     projectName ? `Understand ${projectName}` : undefined,
     "Study session",
   );
   const goal = normalizeText(goalRaw, 400) || "Study session";
 
   let derivedTitle = "";
-  if (sourceType === "curriculum") {
-    if (courseLabel.length > 0 && (topicTitle.length > 0 || topicId.length > 0)) {
-      derivedTitle = `${courseLabel} — ${topicWithId}`;
-    } else {
-      derivedTitle =
-        topicTitle ||
-        topicId ||
-        courseLabel ||
-        goal;
-    }
-  } else if (sourceType === "codebase") {
+  if (sourceType === "codebase") {
     if (projectName.length > 0 && focusQuestion.length > 0) {
       derivedTitle = `${projectName}: ${focusQuestion}`;
     } else {
-      derivedTitle =
-        projectName
-          ? `Codebase: ${projectName}`
-          : focusQuestion || goal;
+      derivedTitle = projectName
+        ? `Codebase: ${projectName}`
+        : focusQuestion || goal;
     }
   } else {
     derivedTitle = goal;
   }
   const title =
-    normalizeText(firstNonEmpty(input.title, derivedTitle, goal, "Study session"), 100) ||
-    "Study session";
+    normalizeText(
+      firstNonEmpty(input.title, derivedTitle, goal, "Study session"),
+      100,
+    ) || "Study session";
 
   const pieces: PromptPiece[] = [];
   const addPiece = (
@@ -353,11 +273,10 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
     addPiece("project", `Project: ${projectName || "Unspecified project"}`, {
       minLength: 18,
     });
-    addPiece(
-      "focus-question",
-      `Focus question: ${focusQuestion || goal}`,
-      { minLength: 40, shrinkRank: 3 },
-    );
+    addPiece("focus-question", `Focus question: ${focusQuestion || goal}`, {
+      minLength: 40,
+      shrinkRank: 3,
+    });
     addPiece(
       "repo-summary",
       `Repo summary: ${repoSummary || "No repository summary provided."}`,
@@ -394,64 +313,6 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
         { minLength: 0, shrinkRank: 1 },
       );
     }
-  } else if (sourceType === "curriculum") {
-    addPiece("course", `Course: ${courseLabel || "Unspecified course"}`, {
-      minLength: 20,
-    });
-    if (unitTitle.length > 0) {
-      addPiece("unit", `Unit: ${unitTitle}`, {
-        minLength: 15,
-        shrinkRank: 5,
-      });
-    }
-    addPiece("topic", `Topic: ${topicWithId}`, {
-      minLength: 20,
-      shrinkRank: 5,
-    });
-
-    if (objectives.length > 0) {
-      addPiece(
-        "objectives",
-        `Syllabus objectives:\n${objectives
-          .slice(0, 5)
-          .map((objective) => `- ${objective}`)
-          .join("\n")}`,
-        { minLength: 60, shrinkRank: 2 },
-      );
-    }
-    if (examConstraints.length > 0) {
-      addPiece("exam-constraints", `Exam constraints: ${examConstraints}`, {
-        minLength: 50,
-        shrinkRank: 2,
-      });
-    }
-    const materialLines = materialRefs
-      .slice(0, 5)
-      .map(formatMaterialRef)
-      .filter((line) => line.length > 0);
-    if (materialLines.length > 0) {
-      addPiece(
-        "materials",
-        `Materials:\n${materialLines.join("\n")}`,
-        { minLength: 70, shrinkRank: 2 },
-      );
-    }
-    const propositionLines = graphPropositions
-      .slice(0, 3)
-      .map((proposition) => {
-        const name = normalizeText(proposition.name, 80);
-        const statement = normalizeText(proposition.statement, 160);
-        if (statement.length === 0 && name.length === 0) return "";
-        return `- ${name.length > 0 ? `${name}: ` : ""}${statement}`;
-      })
-      .filter((line) => line.length > 0);
-    if (propositionLines.length > 0) {
-      addPiece(
-        "graph-focus",
-        `Graph focus:\n${propositionLines.join("\n")}`,
-        { minLength: 0, shrinkRank: 1 },
-      );
-    }
   } else {
     if (focusQuestion.length > 0 && focusQuestion !== goal) {
       addPiece("focus-question", `Focus question: ${focusQuestion}`, {
@@ -466,16 +327,33 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
         { minLength: 0, shrinkRank: 1 },
       );
     }
-    const materialLines = materialRefs
-      .slice(0, 5)
-      .map(formatMaterialRef)
-      .filter((line) => line.length > 0);
-    if (materialLines.length > 0) {
-      addPiece("materials", `Materials:\n${materialLines.join("\n")}`, {
-        minLength: 70,
-        shrinkRank: 2,
-      });
-    }
+  }
+
+  const materialLines = materialRefs
+    .slice(0, 5)
+    .map(formatMaterialRef)
+    .filter((line) => line.length > 0);
+  if (materialLines.length > 0) {
+    addPiece("materials", `Reference files:\n${materialLines.join("\n")}`, {
+      minLength: 70,
+      shrinkRank: 2,
+    });
+  }
+
+  const propositionLines = graphPropositions
+    .slice(0, 3)
+    .map((proposition) => {
+      const name = normalizeText(proposition.name, 80);
+      const statement = normalizeText(proposition.statement, 160);
+      if (statement.length === 0 && name.length === 0) return "";
+      return `- ${name.length > 0 ? `${name}: ` : ""}${statement}`;
+    })
+    .filter((line) => line.length > 0);
+  if (propositionLines.length > 0) {
+    addPiece("graph-focus", `Graph focus:\n${propositionLines.join("\n")}`, {
+      minLength: 0,
+      shrinkRank: 1,
+    });
   }
 
   addPiece(
@@ -488,11 +366,6 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
       "tools",
       "Tools: call t3_get_session_brief for full session context and t3_read_project_context for project details; call t3_record_outcome when we finish.",
     );
-  } else if (sourceType === "curriculum") {
-    addPiece(
-      "tools",
-      "Tools: call t3_get_session_brief for full session context and t3_search_materials to locate sources, then use native pdf_extract or pdf_render on exact pages; call t3_record_outcome when we finish.",
-    );
   } else {
     addPiece(
       "tools",
@@ -501,7 +374,7 @@ export function buildSessionBrief(input: SessionBriefInput): SessionBrief {
     if (materialRefs.length > 0) {
       addPiece(
         "material-tools",
-        "Use t3_search_materials to locate materials, then native pdf_extract or pdf_render on exact pages.",
+        "Use t3_read_project_context or native file/PDF tools to inspect the referenced files.",
       );
     }
   }

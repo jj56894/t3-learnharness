@@ -5,7 +5,6 @@ import test from "node:test";
 import {
   atomicWriteFile,
   atomicWriteJson,
-  atomicWriteYaml,
   ensureDir,
   isFilesystemRoot,
   isPathInside,
@@ -13,7 +12,6 @@ import {
   isSensitiveSecretFile,
   normalizePathForCompare,
   readJsonSafe,
-  readYamlSafe,
   shouldSkipIndexDir,
 } from "../src/fs-utils.js";
 import { createTempDir, writeFile } from "./test-helpers.js";
@@ -43,7 +41,7 @@ test("atomicWriteFile creates parents, overwrites, and leaves no temp files", (t
   );
 });
 
-test("atomic JSON/YAML helpers round-trip and safe readers fall back", (t) => {
+test("atomic JSON helpers round-trip and safe reader falls back", (t) => {
   const dir = createTempDir(t, "t3lh-fs-data");
   const jsonPath = path.join(dir, "data.json");
   atomicWriteJson(jsonPath, { hello: "world", count: 2 });
@@ -79,22 +77,6 @@ test("atomic JSON/YAML helpers round-trip and safe readers fall back", (t) => {
     fallback,
   );
   assert.equal(parseErrorCalled, true);
-
-  const yamlPath = path.join(dir, "data.yaml");
-  atomicWriteYaml(yamlPath, { name: "course", items: ["a", "b"] });
-  assert.deepEqual(
-    readYamlSafe<{ name: string; items: string[] }>(yamlPath),
-    { name: "course", items: ["a", "b"] },
-  );
-  assert.deepEqual(readYamlSafe(yamlPath, { fallback: true }), {
-    name: "course",
-    items: ["a", "b"],
-  });
-
-  writeFile(yamlPath, "name: [unterminated");
-  assert.deepEqual(readYamlSafe(yamlPath, { fallback: true }), {
-    fallback: true,
-  });
 });
 
 test("normalizePathForCompare normalizes separators, drive case, and trailing slashes", () => {

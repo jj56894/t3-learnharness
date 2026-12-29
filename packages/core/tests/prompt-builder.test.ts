@@ -15,8 +15,7 @@ test("buildSessionBrief produces a concise codebase brief with tool instructions
     projectContext: {
       projectName: "T3 LearnHarness",
       projectRoot: "/workspace/t3-learnharness",
-      repoSummary:
-        "Monorepo with a T3 Code plugin and core resource indexing.",
+      repoSummary: "Monorepo connecting T3 Code with LearnHarness.",
       focusQuestion: "How does the bridge store persist session requests?",
       keyFiles: [
         {
@@ -42,7 +41,7 @@ test("buildSessionBrief produces a concise codebase brief with tool instructions
   for (const expected of [
     "T3 LearnHarness",
     "How does the bridge store persist session requests?",
-    "Monorepo with a T3 Code plugin",
+    "Monorepo connecting T3 Code with LearnHarness.",
     "packages/core/src/bridge-store.ts",
     "request and session-map persistence",
     "packages/core/src/config.ts",
@@ -63,44 +62,32 @@ test("buildSessionBrief produces a concise codebase brief with tool instructions
   }
 });
 
-test("buildSessionBrief builds curriculum brief with mixed-language rule and English terminology", () => {
+test("buildSessionBrief builds codebase brief with mixed-language rule and English terminology", () => {
   const brief = buildSessionBrief({
-    sourceType: "curriculum",
+    sourceType: "codebase",
     mode: "practice",
-    course: {
-      id: "cs101",
-      code: "CS101",
-      title: "Introduction to Computer Science",
+    projectContext: {
+      projectName: "mini-torch",
+      projectRoot: "/workspace/mini-torch",
+      repoSummary: "Minimal autograd and training loop implementation.",
+      focusQuestion: "How does gradient accumulation interact with loss scaling?",
+      keyFiles: [
+        { path: "train.py", role: "training loop", lines: "40-120" },
+      ],
     },
-    unit: { id: "u1", title: "Recursion" },
-    topic: {
-      id: "recursion",
-      title: "Recursive algorithms",
-      objectives: ["Explain base cases", "Trace recursive calls"],
-    },
-    syllabusObjectives: [
-      "Explain base cases",
-      "Trace recursive calls on small inputs",
-    ],
-    examConstraints: "Closed book; code tracing on paper.",
     materialRefs: [
       {
-        path: "materials/lectures/lecture4.pdf",
-        label: "Lecture 4",
-        pages: "12-18",
-        kind: "slides",
-      },
-      {
-        path: "materials/notes/recursion.md",
-        section: "Base case",
+        path: "docs/training.md",
+        label: "Training notes",
+        section: "Grad accum",
         kind: "notes",
       },
     ],
     graphPropositions: [
       {
         id: "p1",
-        name: "Recursion",
-        statement: "Recursion solves a problem by solving smaller instances.",
+        name: "Gradient accumulation",
+        statement: "Accumulates gradients across micro-batches before optimizer.step().",
       },
     ],
     language: {
@@ -110,26 +97,17 @@ test("buildSessionBrief builds curriculum brief with mixed-language rule and Eng
     estimatedMinutes: 45,
   });
 
-  assert.ok(brief.title.includes("CS101"));
-  assert.ok(brief.title.includes("Recursive algorithms"));
+  assert.ok(brief.title.includes("mini-torch"));
   assert.ok(brief.openingPrompt.length < 2200);
   assert.ok(brief.openingPrompt.length <= MAX_OPENING_PROMPT_CHARS);
   for (const expected of [
-    "CS101",
-    "Introduction to Computer Science",
-    "Unit: Recursion",
-    "Recursive algorithms",
-    "Explain base cases",
-    "Trace recursive calls on small inputs",
-    "Closed book; code tracing on paper.",
-    "materials/lectures/lecture4.pdf",
-    "pages 12-18",
-    "materials/notes/recursion.md",
-    "section Base case",
+    "mini-torch",
+    "train.py",
+    "docs/training.md",
+    "section Grad accum",
+    "Gradient accumulation",
     "t3_get_session_brief",
-    "t3_search_materials",
-    "pdf_extract",
-    "pdf_render",
+    "t3_read_project_context",
     "t3_record_outcome",
     "Measure",
     "Plan",
@@ -144,10 +122,7 @@ test("buildSessionBrief builds curriculum brief with mixed-language rule and Eng
       `prompt should include: ${expected}`,
     );
   }
-  assert.equal(
-    brief.openingPrompt.toLowerCase().includes("serbian"),
-    false,
-  );
+  assert.equal(brief.openingPrompt.toLowerCase().includes("serbian"), false);
 
   const policy = normalizeLanguagePolicy({
     explanationLanguage: "de",
@@ -161,18 +136,19 @@ test("buildSessionBrief builds curriculum brief with mixed-language rule and Eng
 
 test("buildSessionBrief omits mixed-language rule for English and handles adhoc fallbacks", () => {
   const english = buildSessionBrief({
-    sourceType: "curriculum",
+    sourceType: "adhoc",
     mode: "teach",
-    course: { id: "cs202", title: "Data Structures" },
-    topic: { id: "trees", title: "Trees" },
+    goal: "Explain lock-free ring buffers",
+    materialRefs: [
+      { path: "notes/ring-buffer.md", label: "Notes", kind: "notes" },
+    ],
     language: { explanationLanguage: "en" },
   });
   assert.ok(english.openingPrompt.length < 2200);
   assert.equal(english.openingPrompt.includes("Language rule"), false);
-  assert.ok(english.openingPrompt.includes("t3_search_materials"));
-  assert.ok(english.title.includes("Data Structures"));
-  assert.ok(english.title.includes("Trees"));
-  assert.equal(english.goal, "Trees");
+  assert.ok(english.openingPrompt.includes("notes/ring-buffer.md"));
+  assert.ok(english.openingPrompt.includes("t3_read_project_context"));
+  assert.equal(english.goal, "Explain lock-free ring buffers");
 
   const adhoc = buildSessionBrief({
     sourceType: "adhoc",
@@ -207,54 +183,7 @@ test("buildSessionBrief omits mixed-language rule for English and handles adhoc 
 });
 
 test("buildSessionBrief enforces the 2,200 character budget on huge inputs", () => {
-  const huge = "recursion call stack base case ".repeat(400);
-  const curriculum = buildSessionBrief({
-    sourceType: "curriculum",
-    mode: "teach",
-    title: "T".repeat(500),
-    goal: huge,
-    course: { id: "cs101", code: "CS101", title: huge },
-    unit: { id: "u1", title: huge },
-    topic: { id: "topic", title: huge },
-    syllabusObjectives: Array.from(
-      { length: 12 },
-      (_, index) => `Objective ${index}: ${huge}`,
-    ),
-    examConstraints: huge,
-    materialRefs: Array.from({ length: 10 }, (_, index) => ({
-      path: `materials/path/${index}/${huge}.pdf`,
-      label: `Material ${index} ${huge}`,
-      pages: `${index + 1}-${index + 10}`,
-    })),
-    graphPropositions: Array.from({ length: 6 }, (_, index) => ({
-      id: `p${index}`,
-      name: `Prop ${index}`,
-      statement: huge,
-    })),
-    language: { explanationLanguage: "de" },
-    estimatedMinutes: 90,
-  });
-  assert.ok(curriculum.openingPrompt.length < 2200);
-  assert.ok(curriculum.openingPrompt.length <= MAX_OPENING_PROMPT_CHARS);
-  assert.ok(curriculum.title.length <= 100);
-  assert.ok(curriculum.goal.length <= 400);
-  for (const required of [
-    "CS101",
-    "t3_get_session_brief",
-    "t3_search_materials",
-    "pdf_extract",
-    "pdf_render",
-    "t3_record_outcome",
-    "Measure",
-    "Plan",
-    "Teach",
-    "Practice",
-    "German",
-    "CS/technical terminology in English",
-  ]) {
-    assert.ok(curriculum.openingPrompt.includes(required), required);
-  }
-
+  const huge = "gradient accumulation backward pass ".repeat(400);
   const codebase = buildSessionBrief({
     sourceType: "codebase",
     mode: "practice",
@@ -273,7 +202,17 @@ test("buildSessionBrief enforces the 2,200 character budget on huge inputs", () 
       architectureNotes: huge,
       relatedConcepts: [huge, huge],
     },
+    materialRefs: Array.from({ length: 10 }, (_, index) => ({
+      path: `docs/path/${index}/${huge}.md`,
+      label: `Doc ${index}`,
+    })),
+    graphPropositions: Array.from({ length: 6 }, (_, index) => ({
+      id: `p${index}`,
+      name: `Prop ${index}`,
+      statement: huge,
+    })),
     language: { explanationLanguage: "fr" },
+    estimatedMinutes: 90,
   });
   assert.ok(codebase.openingPrompt.length < 2200);
   assert.ok(codebase.openingPrompt.length <= MAX_OPENING_PROMPT_CHARS);

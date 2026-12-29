@@ -30,62 +30,67 @@ function makeSessionsMap(): SessionsMap {
     links: {
       chat_small: {
         chatId: "chat_small",
-        sourceType: "curriculum",
+        sourceType: "adhoc",
         mode: "teach",
         title: "Small chat link",
         linkedAt: "2025-01-04T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
       chat_curriculum: {
         chatId: "chat_curriculum",
         requestId: "req-1",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "teach",
         title: "Recursion tutoring",
-        courseId: "cs101",
-        topicId: "recursion",
+        projectName: "algo-lab",
+        projectRoot: "/workspace/algo-lab",
         linkedAt: "2025-01-01T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
       chat_formats: {
         chatId: "chat_formats",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "practice",
         title: "Formats",
-        courseId: "cs101",
-        topicId: "graphs",
+        projectName: "algo-lab",
         linkedAt: "2025-01-01T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
       chatA: {
         chatId: "chatA",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "teach",
         title: "Recursion A",
-        courseId: "cs101",
-        topicId: "recursion",
+        projectName: "algo-lab",
+        projectRoot: "/workspace/algo-lab",
         linkedAt: "2025-01-01T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
       chatB: {
         chatId: "chatB",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "practice",
         title: "Recursion B",
-        courseId: "cs101",
-        topicId: "recursion",
+        projectName: "algo-lab",
+        projectRoot: "/workspace/algo-lab",
         linkedAt: "2025-01-02T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
       chatC: {
         chatId: "chatC",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "teach",
         title: "Graphs",
-        courseId: "cs202",
-        topicId: "graphs",
+        projectName: "graph-engine",
+        projectRoot: "/workspace/graph-engine",
         linkedAt: "2025-01-03T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
     },
   };
@@ -513,28 +518,21 @@ test("readGraph parses JSONL safely and queryGraph attributes provenance", (t) =
 
   const sessions = makeSessionsMap();
 
-  const byCourse = queryGraph(dataDir, sessions, { courseId: "cs101" });
-  assert.equal(byCourse.totalMatched, 2);
+  const byProject = queryGraph(dataDir, sessions, { projectName: "algo-lab" });
+  assert.equal(byProject.totalMatched, 2);
   assert.deepEqual(
-    byCourse.nodes.map((node) => node.id),
+    byProject.nodes.map((node) => node.id),
     ["n1", "n2"],
   );
   assert.deepEqual(
-    byCourse.chains.map((chain) => chain.id),
+    byProject.chains.map((chain) => chain.id),
     ["c1"],
   );
-  assert.deepEqual(byCourse.nodes[0].courseIds, ["cs101"]);
-  assert.deepEqual(byCourse.nodes[0].topicIds, ["recursion"]);
-  assert.deepEqual(byCourse.nodes[0].chatIds, ["chatA"]);
-  assert.equal(byCourse.nodes[0].sessions.length, 1);
-  assert.equal(byCourse.nodes[0].sessions[0].chatId, "chatA");
-  assert.equal(byCourse.nodes[0].sessions[0].title, "Recursion A");
-
-  const byTopic = queryGraph(dataDir, sessions, { topicId: "recursion" });
-  assert.deepEqual(
-    byTopic.nodes.map((node) => node.id),
-    ["n1", "n2"],
-  );
+  assert.deepEqual(byProject.nodes[0].projectNames, ["algo-lab"]);
+  assert.deepEqual(byProject.nodes[0].chatIds, ["chatA"]);
+  assert.equal(byProject.nodes[0].sessions.length, 1);
+  assert.equal(byProject.nodes[0].sessions[0].chatId, "chatA");
+  assert.equal(byProject.nodes[0].sessions[0].title, "Recursion A");
 
   const byChat = queryGraph(dataDir, sessions, { chatId: "chatB" });
   assert.deepEqual(
@@ -543,12 +541,14 @@ test("readGraph parses JSONL safely and queryGraph attributes provenance", (t) =
   );
   assert.deepEqual(byChat.chains, []);
 
-  const otherCourse = queryGraph(dataDir, sessions, { courseId: "cs202" });
+  const otherProject = queryGraph(dataDir, sessions, {
+    projectName: "graph-engine",
+  });
   assert.deepEqual(
-    otherCourse.nodes.map((node) => node.id),
+    otherProject.nodes.map((node) => node.id),
     ["n3"],
   );
-  assert.deepEqual(otherCourse.chains, []);
+  assert.deepEqual(otherProject.chains, []);
 
   const baseCase = queryGraph(dataDir, sessions, { query: "base case" });
   assert.deepEqual(
@@ -567,10 +567,13 @@ test("readGraph parses JSONL safely and queryGraph attributes provenance", (t) =
     recursion.chains.map((chain) => chain.id),
     ["c1"],
   );
-  assert.deepEqual(recursion.nodes.find((node) => node.id === "n4")?.courseIds, []);
+  assert.deepEqual(
+    recursion.nodes.find((node) => node.id === "n4")?.projectNames,
+    [],
+  );
 
   const limited = queryGraph(dataDir, sessions, {
-    courseId: "cs101",
+    projectName: "algo-lab",
     limit: 1,
   });
   assert.equal(limited.totalMatched, 2);
@@ -581,7 +584,7 @@ test("readGraph parses JSONL safely and queryGraph attributes provenance", (t) =
   assert.deepEqual(limited.chains, []);
 
   const rawLinks = queryGraph(dataDir, sessions.links, {
-    courseId: "cs101",
+    projectName: "algo-lab",
   });
   assert.deepEqual(
     rawLinks.nodes.map((node) => node.id),
@@ -609,13 +612,13 @@ test("learnharness-reader supports real v0.8.0 chains (premises/conclusion), ali
     links: {
       chat_v08: {
         chatId: "chat_v08",
-        sourceType: "curriculum",
+        sourceType: "codebase",
         mode: "teach",
         title: "Real v0.8.0 chat",
-        courseId: "ml101",
-        topicId: "softmax",
+        projectName: "mini-torch",
         linkedAt: "2026-12-01T00:00:00.000Z",
         outcomes: [],
+        savedNotes: [],
       },
     },
   };
@@ -695,10 +698,12 @@ test("learnharness-reader supports real v0.8.0 chains (premises/conclusion), ali
     ["n_7914197b13d0"],
   );
 
-  const courseGraph = queryGraph(dataDir, sessions, { courseId: "ml101" });
-  assert.equal(courseGraph.nodes.length, 3);
+  const projectGraph = queryGraph(dataDir, sessions, {
+    projectName: "mini-torch",
+  });
+  assert.equal(projectGraph.nodes.length, 3);
   assert.deepEqual(
-    courseGraph.chains.map((chain) => chain.id),
+    projectGraph.chains.map((chain) => chain.id),
     ["arg_f4790566008d"],
   );
 });

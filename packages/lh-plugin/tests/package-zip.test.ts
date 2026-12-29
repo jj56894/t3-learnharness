@@ -167,7 +167,6 @@ function buildRawStoredZip(
 function createIsolatedInstallEnv(rootDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of [
-    "T3_LH_VAULT_DIR",
     "T3_LH_BRIDGE_DIR",
     "T3_LH_DATA_DIR",
     "T3_LH_EXE_PATH",
@@ -271,7 +270,7 @@ test("packagePluginZip includes nested assets and skips .DS_Store and symlinks",
   const mod = await loadPackageZipModule();
   const customDist = path.join(dir, "dist");
   fs.mkdirSync(path.join(customDist, "assets", "nested"), { recursive: true });
-  for (const file of minimalPluginFiles("t3-curriculum-bridge")) {
+  for (const file of minimalPluginFiles("t3-code-bridge")) {
     fs.writeFileSync(path.join(customDist, file.name), file.data, "utf8");
   }
   fs.writeFileSync(
@@ -306,20 +305,20 @@ test("packagePluginZip includes nested assets and skips .DS_Store and symlinks",
     outPath,
     distDir: customDist,
   });
-  assert.ok(result.entries.includes("t3-curriculum-bridge/dist/assets/nested/icon.txt"));
+  assert.ok(result.entries.includes("t3-code-bridge/dist/assets/nested/icon.txt"));
   assert.ok(!result.entries.some((entry) => entry.includes(".DS_Store")));
   if (symlinkCreated) {
     assert.ok(!result.entries.some((entry) => entry.endsWith("link.txt")));
   }
   assert.doesNotThrow(() =>
-    mod.verifyLearnHarnessPluginZip(fs.readFileSync(outPath), "t3-curriculum-bridge"),
+    mod.verifyLearnHarnessPluginZip(fs.readFileSync(outPath), "t3-code-bridge"),
   );
 });
 
 test("createZipArchive and verifyLearnHarnessPluginZip reject invalid paths and structures", async (t) => {
   const dir = createTempDir(t, "lh-plugin-zip-invalid");
   const mod = await loadPackageZipModule();
-  const id = "t3-curriculum-bridge";
+  const id = "t3-code-bridge";
 
   // Path validation in the writer.
   for (const badName of [
@@ -443,6 +442,7 @@ test("createZipArchive and verifyLearnHarnessPluginZip reject invalid paths and 
   for (const [label, patch, pattern] of [
     ["apiVersion", { apiVersion: 2 }, /apiVersion/i],
     ["id", { id: "Bad_ID" }, /manifest\.id/i],
+    ["icon", { icon: "Bad_Icon" }, /manifest\.icon/i],
     ["version", { version: "01.0.0" }, /version/i],
     ["minAppVersion", { minAppVersion: "0.8" }, /minAppVersion/i],
     ["main", { main: "" }, /manifest\.main/i],
@@ -516,7 +516,7 @@ test("createZipArchive and verifyLearnHarnessPluginZip reject invalid paths and 
   assert.ok(fs.existsSync(dir));
 });
 
-test("install-plugin.mjs installs into an isolated data dir and persists vaultDir when missing", (t) => {
+test("install-plugin.mjs installs t3-code-bridge into an isolated data dir without mutating config", (t) => {
   const rootDir = createTempDir(t, "lh-plugin-install-fresh");
   const env = createIsolatedInstallEnv(rootDir);
   const result = runInstallPlugin(env);
@@ -526,7 +526,7 @@ test("install-plugin.mjs installs into an isolated data dir and persists vaultDi
     rootDir,
     "lh-data",
     "plugins",
-    "t3-curriculum-bridge",
+    "t3-code-bridge",
     "dist",
   );
   for (const requiredFile of [
@@ -543,57 +543,10 @@ test("install-plugin.mjs installs into an isolated data dir and persists vaultDi
     );
   }
 
-  const configPath = path.join(rootDir, "config.json");
-  assert.equal(fs.existsSync(configPath), true);
-  const saved = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<
-    string,
-    unknown
-  >;
-  assert.equal(saved.vaultDir, path.join(repoRoot, "vault"));
+  assert.equal(fs.existsSync(path.join(rootDir, "config.json")), false);
 
   const stdout = String(result.stdout);
   assert.ok(stdout.includes("node "));
   assert.ok(stdout.includes("packages/mcp-server/dist/index.js"));
   assert.ok(stdout.includes(repoRoot.replace(/\\/g, "/")));
-});
-
-test("install-plugin.mjs preserves an existing custom vaultDir", (t) => {
-  const rootDir = createTempDir(t, "lh-plugin-install-existing");
-  const env = createIsolatedInstallEnv(rootDir);
-  const configPath = path.join(rootDir, "config.json");
-  fs.writeFileSync(
-    configPath,
-    JSON.stringify({ vaultDir: "/custom/vault", customKey: true }, null, 2),
-    "utf8",
-  );
-
-  const result = runInstallPlugin(env);
-  assert.equal(result.status, 0, String(result.stderr));
-  const saved = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<
-    string,
-    unknown
-  >;
-  assert.equal(saved.vaultDir, "/custom/vault");
-  assert.equal(saved.customKey, true);
-});
-
-test("install-plugin.mjs honors --no-config and leaves the config absent", (t) => {
-  const rootDir = createTempDir(t, "lh-plugin-install-no-config");
-  const env = createIsolatedInstallEnv(rootDir);
-  const result = runInstallPlugin(env, ["--no-config"]);
-  assert.equal(result.status, 0, String(result.stderr));
-  assert.equal(fs.existsSync(path.join(rootDir, "config.json")), false);
-  assert.equal(
-    fs.existsSync(
-      path.join(
-        rootDir,
-        "lh-data",
-        "plugins",
-        "t3-curriculum-bridge",
-        "dist",
-        "backend.cjs",
-      ),
-    ),
-    true,
-  );
 });

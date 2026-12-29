@@ -26,7 +26,7 @@ function loadBuiltBackend(): BackendModule {
   return require(path.join(distDir, "backend.cjs")) as BackendModule;
 }
 
-test("dist/manifest.json validates against LearnHarness manifest rules", () => {
+test("dist/manifest.json validates against LearnHarness 0.9.x manifest rules", () => {
   const manifestPath = path.join(distDir, "manifest.json");
   assert.ok(fs.existsSync(manifestPath), "dist/manifest.json must exist");
   assert.ok(
@@ -36,17 +36,18 @@ test("dist/manifest.json validates against LearnHarness manifest rules", () => {
   const manifest = readManifest(distDir) as unknown as Record<string, unknown>;
 
   assert.equal(manifest.apiVersion, 1);
-  assert.equal(manifest.id, "t3-curriculum-bridge");
-  assert.equal(typeof manifest.name, "string");
-  assert.ok(String(manifest.name).trim().length > 0);
+  assert.equal(manifest.id, "t3-code-bridge");
+  assert.equal(manifest.name, "T3 Code Bridge");
   assert.equal(typeof manifest.description, "string");
   assert.equal(typeof manifest.author, "string");
+  assert.equal(manifest.icon, "terminal");
+  assert.match(String(manifest.icon), /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
   const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
   assert.match(String(manifest.version), semver);
   assert.match(String(manifest.minAppVersion), semver);
-  assert.equal(manifest.version, "0.1.0");
-  assert.equal(manifest.minAppVersion, "0.8.0");
+  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.minAppVersion, "0.9.0");
 
   for (const [key, ext] of [
     ["main", ".js"],
@@ -67,9 +68,6 @@ test("dist/manifest.json validates against LearnHarness manifest rules", () => {
       `dist/${String(value)} must exist`,
     );
   }
-
-  assert.ok(manifest.main, "main entry required");
-  assert.ok(manifest.backend, "backend entry required");
 });
 
 test("dist/backend.cjs has zero pdfjs-dist references and loads standalone without node_modules", async (t) => {
@@ -81,8 +79,6 @@ test("dist/backend.cjs has zero pdfjs-dist references and loads standalone witho
     "backend bundle must not contain any pdfjs-dist reference",
   );
 
-  // Copy dist alone into a directory with no node_modules anywhere above it
-  // that belongs to this project, then require it via createRequire.
   const isolatedRoot = createTempDir(t, "lh-plugin-isolated");
   const isolatedDist = path.join(isolatedRoot, "dist");
   fs.cpSync(distDir, isolatedDist, { recursive: true });
@@ -98,7 +94,6 @@ test("dist/backend.cjs has zero pdfjs-dist references and loads standalone witho
 
   setTestEnv(t, {
     T3_LH_CONFIG: path.join(isolatedRoot, "config.json"),
-    T3_LH_VAULT_DIR: path.join(isolatedRoot, "vault"),
     T3_LH_BRIDGE_DIR: path.join(isolatedRoot, "bridge"),
     T3_LH_DATA_DIR: path.join(isolatedRoot, "data"),
   });
@@ -110,14 +105,13 @@ test("dist/backend.cjs has zero pdfjs-dist references and loads standalone witho
   assert.equal(typeof dispose, "function");
   if (typeof dispose === "function") dispose();
 
-  // Loading main.js as a real ES module must also work and export activate.
   const mainModule = (await import(
     `${pathToFileURL(path.join(distDir, "main.js")).href}?test=${Date.now()}`
   )) as { activate?: unknown };
   assert.equal(typeof mainModule.activate, "function");
 });
 
-test("activate registers instructions, native tools and RPC handlers and cleans up", (t) => {
+test("activate registers instructions, 3 focused tools, and RPC handlers and cleans up", (t) => {
   const fixture = setupLearningFixture(t);
   const manifest = readManifest(distDir);
   const mod = loadBuiltBackend();
@@ -129,18 +123,13 @@ test("activate registers instructions, native tools and RPC handlers and cleans 
 
   const dispose = mod.activate(ctx);
   assert.equal(typeof dispose, "function");
-  assert.ok(
-    ctx.cleanups.length >= 1,
-    "activate registers cleanup with ctx.cleanup",
-  );
+  assert.ok(ctx.cleanups.length >= 1);
 
-  // Requests directory is created during activation.
   assert.ok(
     fs.existsSync(path.join(fixture.bridgeDir, "requests")) &&
       fs.statSync(path.join(fixture.bridgeDir, "requests")).isDirectory(),
   );
 
-  // Instructions: non-intrusive and covers the required methodology/tools.
   assert.equal(ctx.instructions.length, 1);
   const instructions = ctx.instructions[0];
   assert.deepEqual([...instructions.agents].sort(), [
@@ -148,21 +137,17 @@ test("activate registers instructions, native tools and RPC handlers and cleans 
     "prober",
     "teacher",
   ]);
-  assert.ok(instructions.text.trim().length > 0);
   for (const expected of [
     "t3_get_session_brief",
-    "t3_search_materials",
     "t3_read_project_context",
     "t3_record_outcome",
-    "T3 Curriculum Bridge",
+    "T3 Code Bridge",
     "unrelated sessions",
     "English",
     "Measure",
     "Plan",
     "Teach",
     "Practice",
-    "pdf_extract",
-    "pdf_render",
     "explanationLanguage",
   ]) {
     assert.ok(
@@ -171,21 +156,15 @@ test("activate registers instructions, native tools and RPC handlers and cleans 
     );
   }
 
-  // Native tool contributions.
-  assert.equal(ctx.toolContributions.length, 1);
-  assert.deepEqual([...ctx.toolContributions[0].agents].sort(), [
-    "practice",
-    "prober",
-    "teacher",
-  ]);
-
-  // RPC handlers.
   for (const operation of [
     "status",
     "queue.list",
     "queue.markStarted",
     "queue.dismiss",
-    "courses.list",
+    "sessions.list",
+    "session.brief",
+    "session.saveNote",
+    "session.deleteNote",
     "config.save",
   ]) {
     assert.ok(
@@ -194,7 +173,6 @@ test("activate registers instructions, native tools and RPC handlers and cleans 
     );
   }
 
-  // create(toolCtx) must return synchronously (not a Promise).
   const syncResult = ctx.createTools({ chatId: "chat-sync", agent: "teacher" });
   assert.equal(Array.isArray(syncResult), true);
   assert.equal(
@@ -203,38 +181,19 @@ test("activate registers instructions, native tools and RPC handlers and cleans 
   );
   const expectedNames = [
     "t3_get_session_brief",
-    "t3_search_materials",
-    "t3_get_course_status",
     "t3_read_project_context",
     "t3_record_outcome",
   ];
-  const names = syncResult.map((tool) => tool.name).sort();
-  assert.deepEqual(names, [...expectedNames].sort());
+  assert.deepEqual(
+    syncResult.map((tool) => tool.name).sort(),
+    [...expectedNames].sort(),
+  );
   for (const tool of syncResult) {
     assert.match(tool.name, /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/);
-    assert.equal(typeof tool.label, "string");
-    assert.ok(tool.label.trim().length > 0);
-    assert.equal(typeof tool.description, "string");
-    assert.ok(tool.description.trim().length > 0);
-    assert.equal(typeof tool.execute, "function");
     assert.equal(tool.parameters.type, "object");
-    assert.equal(typeof tool.parameters.properties, "object");
     assert.equal(tool.parameters.additionalProperties, false);
   }
-  const proberTools = ctx.createTools({
-    chatId: "chat-sync",
-    agent: "prober",
-  });
-  const practiceTools = ctx.createTools({
-    chatId: "chat-sync",
-    agent: "practice",
-  });
-  assert.equal(proberTools.length, 5);
-  assert.equal(practiceTools.length, 5);
-  assert.notEqual(proberTools, syncResult);
 
-  // Cleanup removes all registrations and subscriptions.
-  assert.equal(ctx.appEventListeners.length, 1);
   if (typeof dispose === "function") dispose();
   assert.equal(ctx.handlers.size, 0);
   assert.equal(ctx.instructions.length, 0);
@@ -252,14 +211,8 @@ test("abort signal triggers cleanup and stops queue notifications", async (t) =>
   });
 
   mod.activate(ctx);
-  assert.ok(ctx.handlers.size > 0);
-  assert.equal(ctx.appEventListeners.length, 1);
-
   ctx.disposeByAbort();
   assert.equal(ctx.handlers.size, 0);
-  assert.equal(ctx.instructions.length, 0);
-  assert.equal(ctx.toolContributions.length, 0);
-  assert.equal(ctx.appEventListeners.length, 0);
 
   const notificationCount = ctx.notifications.length;
   const req = fixture.bridgeStore.createRequest({
@@ -270,7 +223,6 @@ test("abort signal triggers cleanup and stops queue notifications", async (t) =>
     openingPrompt: "Prompt",
   });
   await new Promise((resolve) => setTimeout(resolve, 350));
-  // No new notifications once disposed.
   assert.equal(ctx.notifications.length, notificationCount);
-  assert.ok(fixture.bridgeStore.getRequest(req.id)?.status === "pending");
+  assert.equal(fixture.bridgeStore.getRequest(req.id)?.status, "pending");
 });

@@ -1,7 +1,8 @@
-/* T3 Curriculum Bridge — scoped LearnHarness theme styles */
+/* T3 Code Bridge — scoped LearnHarness theme styles */
 
 .t3cb-root,
-.t3cb-settings {
+.t3cb-settings,
+.t3cb-panel {
   font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   color: var(--foreground);
   background: var(--background);
@@ -19,8 +20,16 @@
   margin: 0 auto;
 }
 
+.t3cb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+}
+
 .t3cb-root *,
-.t3cb-settings * {
+.t3cb-settings *,
+.t3cb-panel * {
   box-sizing: border-box;
 }
 
@@ -34,6 +43,42 @@
   gap: 16px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
+}
+
+.t3cb-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.t3cb-panel-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.t3cb-panel-heading {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 620;
+  line-height: 1.3;
+}
+
+.t3cb-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.t3cb-panel-root-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
 }
 
 .t3cb-title-wrap {
@@ -91,6 +136,24 @@
   border-color: var(--destructive);
 }
 
+.t3cb-pending-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--secondary);
+}
+
+.t3cb-pending-bar-text {
+  font-size: 0.78rem;
+  font-weight: 560;
+  color: var(--foreground);
+}
+
 /* ------------------------------ Sections ------------------------------- */
 
 .t3cb-section {
@@ -112,15 +175,23 @@
   font-weight: 600;
 }
 
+.t3cb-subheading {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
 .t3cb-empty,
 .t3cb-muted {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.875rem;
+  font-size: 0.85rem;
+  line-height: 1.45;
 }
 
 .t3cb-empty {
-  padding: 16px;
+  padding: 14px;
   border: 1px dashed var(--border);
   border-radius: 10px;
   background: var(--muted);
@@ -129,7 +200,8 @@
 /* ------------------------------- Cards --------------------------------- */
 
 .t3cb-card-list,
-.t3cb-recent-list {
+.t3cb-recent-list,
+.t3cb-notes-list {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -178,12 +250,9 @@
   color: var(--foreground);
 }
 
-.t3cb-source-curriculum {
-  border-color: var(--accent);
-}
-
 .t3cb-source-codebase {
   font-family: var(--font-mono, ui-monospace, monospace);
+  border-color: var(--accent);
 }
 
 .t3cb-mode-teach {
@@ -225,7 +294,7 @@
 .t3cb-goal {
   margin: 0;
   color: var(--foreground);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   line-height: 1.5;
   white-space: pre-wrap;
 }
@@ -233,16 +302,16 @@
 .t3cb-meta {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   line-height: 1.45;
 }
 
-/* --------------------------- Material refs ----------------------------- */
+/* --------------------------- Reference files --------------------------- */
 
 .t3cb-refs {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--muted);
@@ -263,7 +332,7 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
 }
 
 .t3cb-ref-item {
@@ -274,7 +343,7 @@
 
 .t3cb-path {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   color: var(--foreground);
   background: var(--secondary);
   border: 1px solid var(--border);
@@ -284,6 +353,81 @@
 
 .t3cb-ref-meta {
   color: var(--muted-foreground);
+}
+
+/* --------------------- Syntax-highlighted excerpts --------------------- */
+
+.t3cb-code-excerpt {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  overflow-x: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.t3cb-code-excerpt-inner {
+  font-family: inherit;
+  white-space: pre;
+}
+
+.t3cb-hl-token {
+  color: var(--t3cb-hl-light, inherit);
+}
+
+.dark .t3cb-hl-token,
+[data-theme="dark"] .t3cb-hl-token {
+  color: var(--t3cb-hl-dark, inherit);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not([data-theme="light"]) .t3cb-hl-token {
+    color: var(--t3cb-hl-dark, inherit);
+  }
+}
+
+/* ----------------------- Saved takeaways & outcomes -------------------- */
+
+.t3cb-note-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+}
+
+.t3cb-note-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.t3cb-note-body {
+  margin: 0;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--foreground);
+}
+
+.t3cb-outcome-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.t3cb-outcome-item {
+  font-size: 0.8rem;
 }
 
 /* ------------------------------ Prompt --------------------------------- */
@@ -335,14 +479,14 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 5px 12px;
+  min-height: 28px;
+  padding: 4px 11px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--secondary);
   color: var(--foreground);
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 550;
   line-height: 1.2;
   cursor: pointer;
@@ -476,112 +620,12 @@
   font-size: 0.72rem;
 }
 
-/* ------------------------------- Courses ------------------------------- */
-
-.t3cb-course-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 12px;
-}
-
-.t3cb-course-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--background);
-}
-
-.t3cb-course-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.t3cb-course-title {
-  margin: 0;
-  font-size: 0.98rem;
-  font-weight: 620;
-}
-
-.t3cb-progress-text {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.t3cb-course-meta,
-.t3cb-course-stats {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.76rem;
-  line-height: 1.4;
-}
-
-.t3cb-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--muted);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.t3cb-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--foreground);
-  transition: width 180ms ease;
-}
-
-.t3cb-subsection {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.t3cb-global-sessions {
-  margin-top: 4px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--muted);
-}
-
-.t3cb-subheading {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 650;
-  color: var(--foreground);
-}
-
-.t3cb-deadline-list,
-.t3cb-next-list {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  color: var(--foreground);
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.t3cb-deadline,
-.t3cb-next-topic {
-  word-break: break-word;
-}
-
 /* --------------------------- Linked sessions --------------------------- */
 
 .t3cb-session-links {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .t3cb-session-link {
@@ -590,8 +634,8 @@
   align-items: flex-start;
   gap: 2px;
   width: 100%;
-  padding: 7px 10px;
-  border-radius: 7px;
+  padding: 8px 11px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--secondary);
   color: var(--foreground);
@@ -611,14 +655,14 @@
 }
 
 .t3cb-session-link-title {
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 560;
   line-height: 1.3;
 }
 
 .t3cb-session-link-meta {
   color: var(--muted-foreground);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   line-height: 1.3;
 }
 
@@ -643,6 +687,12 @@
   color: var(--muted-foreground);
   font-size: 0.85rem;
   line-height: 1.5;
+}
+
+.t3cb-native-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .t3cb-form {

@@ -76,8 +76,7 @@ export interface LearnHarnessGraph {
 
 export interface QueryGraphOptions {
   query?: string;
-  courseId?: string;
-  topicId?: string;
+  projectName?: string;
   chatId?: string;
   limit?: number;
 }
@@ -88,14 +87,12 @@ export interface AttributedGraphSession {
   sourceType: SessionLink["sourceType"];
   mode: SessionLink["mode"];
   title: string;
-  courseId?: string;
-  topicId?: string;
   projectName?: string;
+  projectRoot?: string;
 }
 
 export type AttributedGraphNode = GraphRecord & {
-  courseIds: string[];
-  topicIds: string[];
+  projectNames: string[];
   chatIds: string[];
   sessions: AttributedGraphSession[];
 };
@@ -1327,13 +1324,14 @@ export function queryGraph(
     if (opts.chatId !== undefined && !chatIds.includes(opts.chatId)) {
       return;
     }
-    if (opts.courseId !== undefined || opts.topicId !== undefined) {
-      const matchesAttribution = nodeLinks.some(
+    if (opts.projectName !== undefined) {
+      const targetProject = opts.projectName.trim().toLowerCase();
+      const matchesProject = nodeLinks.some(
         ({ link }) =>
-          (opts.courseId === undefined || link.courseId === opts.courseId) &&
-          (opts.topicId === undefined || link.topicId === opts.topicId),
+          typeof link.projectName === "string" &&
+          link.projectName.trim().toLowerCase() === targetProject,
       );
-      if (!matchesAttribution) return;
+      if (!matchesProject) return;
     }
 
     let score = 0;
@@ -1358,14 +1356,9 @@ export function queryGraph(
       }
     }
 
-    const courseIds = uniqueStrings(
+    const projectNames = uniqueStrings(
       nodeLinks
-        .map(({ link }) => link.courseId)
-        .filter((value): value is string => typeof value === "string"),
-    );
-    const topicIds = uniqueStrings(
-      nodeLinks
-        .map(({ link }) => link.topicId)
+        .map(({ link }) => link.projectName)
         .filter((value): value is string => typeof value === "string"),
     );
     const seenSessionKeys = new Set<string>();
@@ -1381,18 +1374,18 @@ export function queryGraph(
         sourceType: link.sourceType,
         mode: link.mode,
         title: link.title,
-        ...(link.courseId !== undefined ? { courseId: link.courseId } : {}),
-        ...(link.topicId !== undefined ? { topicId: link.topicId } : {}),
         ...(link.projectName !== undefined
           ? { projectName: link.projectName }
+          : {}),
+        ...(link.projectRoot !== undefined
+          ? { projectRoot: link.projectRoot }
           : {}),
       });
     }
 
     const attributed: AttributedGraphNode = {
       ...node,
-      courseIds,
-      topicIds,
+      projectNames,
       chatIds,
       sessions,
     };
